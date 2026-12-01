@@ -55,6 +55,36 @@ eq(leaf:GetEffectiveScale(), 0.25, "a test's _escale wins over the chain")
 leaf._escale = nil
 eq(CreateFrame("Frame", nil, UIParent):GetEffectiveScale(), 1, "1 while nothing is scaled")
 
+-- A widget that ignores its parent's scale ends the chain, its own scale
+-- included (#126).
+top:SetScale(2)
+mid:SetScale(1.5)
+leaf:SetScale(0.5)
+eq(mid:IsIgnoringParentScale(), false, "IsIgnoringParentScale is false until set")
+eq(tex:IsIgnoringParentScale(), false, "a region's too")
+mid:SetIgnoreParentScale(true)
+eq(mid:IsIgnoringParentScale(), true, "IsIgnoringParentScale reads what SetIgnoreParentScale set")
+eq(top:IsIgnoringParentScale(), false, "its parent's stays false")
+eq(mid:GetEffectiveScale(), 1.5, "an ignoring widget's effective scale is its own scale")
+eq(leaf:GetEffectiveScale(), 0.75, "a child's stops at the ignoring parent")
+eq(tex:GetEffectiveScale(), 1.5, "a region's too")
+eq(top:GetEffectiveScale(), 2, "the parent's is unchanged")
+UIParent:SetScale(4)
+eq(leaf:GetEffectiveScale(), 0.75, "a scale above the ignoring widget doesn't reach it")
+UIParent._scale = nil
+tex:SetIgnoreParentScale(true)
+eq(tex:IsIgnoringParentScale(), true, "a region keeps it")
+eq(tex:GetEffectiveScale(), 1, "a region that ignores its parent's scale reads its own")
+leaf._escale = 0.25
+eq(leaf:GetEffectiveScale(), 0.25, "a test's _escale still wins")
+leaf._escale = nil
+mid:SetIgnoreParentScale(false)
+eq(mid:IsIgnoringParentScale(), false, "SetIgnoreParentScale(false) turns it off")
+eq(leaf:GetEffectiveScale(), 1.5, "and the chain reaches the top again")
+mid:SetIgnoreParentScale("yes")
+eq(mid:IsIgnoringParentScale(), false, "only true ignores")
+top._scale, mid._scale, leaf._scale = nil, nil, nil
+
 -- The drag state.
 local win = CreateFrame("Frame", "KitWindow", UIParent)
 check(not win:IsMovable(), "a frame isn't movable until set")
@@ -238,14 +268,15 @@ local ok, err = pcall(wide.GetUnboundedStringWidthForText, wide, nil)
 check(not ok and tostring(err):find("GetUnboundedStringWidthForText", 1, true), "for text: a missing text throws")
 ok = pcall(wide.GetUnboundedStringWidthForText, wide, {})
 check(not ok, "for text: a table isn't a text")
-ok, err = pcall(function() wide:GetUnboundedStringWidthForText() end)
-check(not ok and tostring(err):find("test_frame_methods.lua:241:", 1, true), "for text: the error names the caller's line: " .. tostring(err))
+local line
+ok, err = pcall(function() wide:GetUnboundedStringWidthForText() end); line = debug.getinfo(1, "l").currentline
+check(not ok and tostring(err):find("test_frame_methods.lua:" .. line .. ":", 1, true), "for text: the error names the caller's line: " .. tostring(err))
 -- AllowedWhenUntainted: addon code is tainted, so a secret is refused, and a
 -- pcall that swallows the refusal counts it.
 WoW.secretBlocked = 0
-ok, err = pcall(function() wide:GetUnboundedStringWidthForText(WoW.Secret("a label")) end)
+ok, err = pcall(function() wide:GetUnboundedStringWidthForText(WoW.Secret("a label")) end); line = debug.getinfo(1, "l").currentline
 check(not ok and tostring(err):find("secret value touched in Lua: a label", 1, true), "for text: a secret proxy is refused: " .. tostring(err))
-check(tostring(err):find("test_frame_methods.lua:246:", 1, true), "for text: at the caller's line")
+check(tostring(err):find("test_frame_methods.lua:" .. line .. ":", 1, true), "for text: at the caller's line")
 eq(WoW.secretBlocked, 1, "for text: the swallowed refusal is counted")
 local typed = WoW.MarkSecret("a typed secret label (#107)")
 ok = pcall(function() wide:GetUnboundedStringWidthForText(typed) end)

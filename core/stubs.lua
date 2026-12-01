@@ -584,6 +584,11 @@ function Methods.GetSize(w) return w._width, w._height end
 -- frame (WoW.PROTECTED).
 function Methods.SetScale(w, s) w._scale = s end
 function Methods.GetScale(w) return w._scale or 1 end
+-- Whether the widget ignores its parents' scale (WowTestKit #126), a frame's
+-- and a region's (SimpleFrameAPI, SimpleRegionAPI): false until set, and only
+-- true ignores, as with SetMovable. GetEffectiveScale stops there (below).
+function Methods.SetIgnoreParentScale(w, ignore) w._ignoreParentScale = ignore == true end
+function Methods.IsIgnoringParentScale(w) return w._ignoreParentScale == true end
 -- A texture with a gradient ignores SetAlpha, in either order (measured on
 -- 70374, porting guide section 3, "A gradient texture ignores SetAlpha"; LibGlass
 -- r7 probe): GetAlpha reads 1 and the gradient's colours alone set its alpha.
@@ -742,12 +747,19 @@ end
 -- Unset, it's the product of every SetScale up the parents, the widget's own
 -- included (WowTestKit #89; porting guide, "GetCenter is in the frame's OWN
 -- space": the client's GetScaledCenter does this, FrameUtil.lua:226), so 1
--- while nothing is scaled. A set w._escale wins over the chain.
+-- while nothing is scaled. The chain ends at the first widget that ignores
+-- its parent's scale (SetIgnoreParentScale, #126), its own scale included:
+-- read in Blizzard's source, not measured (HouseFinderFrameMixin:SelectPlot,
+-- Blizzard_HousingHouseFinder.lua:278-280, wow-ui-source forever, turns it on
+-- for a tooltip, then SetScale(self:GetEffectiveScale()) so the tooltip's own
+-- scale is all of its effective scale). A set w._escale wins over the chain.
 function Methods.GetEffectiveScale(w)
     if w._escale ~= nil then return w._escale end
     local s, p, depth = 1, w, 0
     while p and depth < 64 do   -- a stub's cycle can't hang the test
-        s, p, depth = s * (p._scale or 1), p._parent, depth + 1
+        s, depth = s * (p._scale or 1), depth + 1
+        if p._ignoreParentScale then break end
+        p = p._parent
     end
     return s
 end
