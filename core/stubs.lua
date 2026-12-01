@@ -216,10 +216,11 @@ end
 -- SetAlpha on the protected frame, and any write to its regions (a texture's
 -- or font string's Show, Hide, SetShown, its texture). SetAllPoints,
 -- RegisterForClicks, StartMoving and StopMovingOrSizing weren't in the sweep.
--- ClearPoint and StartSizing (#89, #92) are read, not measured: the build's
--- generated API documentation flags them IsProtectedFunction
--- (SimpleScriptRegionResizingAPIDocumentation.lua, SimpleFrameAPIDocumentation.lua,
--- wow-ui-source forever 70959), as it flags every method above that was
+-- ClearPoint, StartSizing and SetIgnoreParentScale (#89, #92, #126) are read,
+-- not measured: the build's generated API documentation flags them
+-- IsProtectedFunction (SimpleScriptRegionResizingAPIDocumentation.lua,
+-- SimpleFrameAPIDocumentation.lua, wow-ui-source forever 70959; for
+-- SetIgnoreParentScale, 71139 too), as it flags every method above that was
 -- measured, and not SetAlpha, measured as allowed.
 WoW.PROTECTED = {
     Show = true, Hide = true, SetShown = true,
@@ -228,7 +229,7 @@ WoW.PROTECTED = {
     SetSize = true, SetWidth = true, SetHeight = true, SetScale = true,
     SetFrameStrata = true, SetFrameLevel = true, EnableMouse = true,
     StartMoving = true, StopMovingOrSizing = true, SetClampedToScreen = true,
-    ClearPoint = true, StartSizing = true,
+    ClearPoint = true, StartSizing = true, SetIgnoreParentScale = true,
 }
 
 -- Animation subtypes may call their own methods (the dump's
@@ -587,6 +588,8 @@ function Methods.GetScale(w) return w._scale or 1 end
 -- Whether the widget ignores its parents' scale (WowTestKit #126), a frame's
 -- and a region's (SimpleFrameAPI, SimpleRegionAPI): false until set, and only
 -- true ignores, as with SetMovable. GetEffectiveScale stops there (below).
+-- In combat a protected frame refuses SetIgnoreParentScale (WoW.PROTECTED),
+-- so it keeps its flag and its effective scale.
 function Methods.SetIgnoreParentScale(w, ignore) w._ignoreParentScale = ignore == true end
 function Methods.IsIgnoringParentScale(w) return w._ignoreParentScale == true end
 -- A texture with a gradient ignores SetAlpha, in either order (measured on

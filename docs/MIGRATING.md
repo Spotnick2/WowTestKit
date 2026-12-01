@@ -358,7 +358,9 @@ its model is one the tests rely on.
   `IsIgnoringParentScale()` reads (false until set; only `true` ignores, as with `SetMovable`), and
   **`GetEffectiveScale` stops at the first widget up the chain that ignores its parent's scale**,
   its own scale included. Read in Blizzard's `HouseFinderFrameMixin:SelectPlot`, not measured. A
-  test that turned it on and expected the whole chain's product sets `_escale`. LibShowcase's
+  test that turned it on and expected the whole chain's product sets `_escale`. In combat a
+  protected frame refuses `SetIgnoreParentScale` (`WoW.PROTECTED`; flagged `IsProtectedFunction`
+  in the build's API documentation, not measured), so it keeps its flag. LibShowcase's
   `-- WowTestKit #126:` block goes; its `SetIgnoreParentScale` took any true value, the core's
   only `true`.
 
