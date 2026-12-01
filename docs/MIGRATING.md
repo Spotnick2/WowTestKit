@@ -305,7 +305,7 @@ checked again. GlassActionBars' and GlassUnitFrames' `-- WowTestKit #8:` blocks 
   reload doubles the count (`test_locate`: 55 checks became 14,980,609; `test_locate2` was still
   running when the machine ran low on memory).
 
-### Widget methods the stubs had (WowTestKit #78, #89, #92, #97, #104, #107)
+### Widget methods the stubs had (WowTestKit #78, #89, #92, #97, #104, #107, #126)
 
 The core now implements methods most consumers had in their own stub. Each read as a method
 before (it's in the build's lists) and returned nil. A stub's own copy still wins; drop it, unless
@@ -354,6 +354,15 @@ its model is one the tests rely on.
   the second measures its argument, not the string's text. Stakeout's `-- WowTestKit #107:`
   `GetUnboundedStringWidth` goes; it counted every character, so a multi-line text now reads its
   widest line.
+- **`SetIgnoreParentScale(ignore)` keeps it** (#126) in `_ignoreParentScale`, which
+  `IsIgnoringParentScale()` reads (false until set; only `true` ignores, as with `SetMovable`), and
+  **`GetEffectiveScale` stops at the first widget up the chain that ignores its parent's scale**,
+  its own scale included. Read in Blizzard's `HouseFinderFrameMixin:SelectPlot`, not measured. A
+  test that turned it on and expected the whole chain's product sets `_escale`. In combat a
+  protected frame refuses `SetIgnoreParentScale` (`WoW.PROTECTED`; flagged `IsProtectedFunction`
+  in the build's API documentation, not measured), so it keeps its flag. LibShowcase's
+  `-- WowTestKit #126:` block goes; its `SetIgnoreParentScale` took any true value, the core's
+  only `true`.
 
 ### Smaller ones (WowTestKit #7, #38, #41, #62, #84, #87, #90, #91)
 

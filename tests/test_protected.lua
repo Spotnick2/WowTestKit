@@ -10,6 +10,7 @@ b:SetAttribute("type", "macro")
 b:EnableMouse(true)
 b:SetPoint("TOPLEFT")
 b:SetClampedToScreen(true)
+UIParent:SetScale(2)
 local plain = CreateFrame("Frame", nil, UIParent)
 
 WoW.combat = true
@@ -24,6 +25,7 @@ local calls = {
     { "EnableMouse", false },
     -- Flagged protected in the build's API documentation (#96's review).
     { "ClearPoint", "TOPLEFT" }, { "StartSizing", "BOTTOMRIGHT" },
+    { "SetIgnoreParentScale", true },   -- flagged too (#126's review)
 }
 for i, c in ipairs(calls) do
     b[c[1]](b, select(2, unpack(c)))
@@ -40,6 +42,9 @@ eq(b:GetPoint(1), "TOPLEFT", "nor ClearPoint")
 check(not b._sizing, "nor StartSizing")
 check(b:IsMouseEnabled(), "nor EnableMouse(false)")
 check(b:IsClampedToScreen(), "nor SetClampedToScreen(false) (#104)")
+eq(b:IsIgnoringParentScale(), false, "nor SetIgnoreParentScale(true) (#126)")
+eq(b:GetEffectiveScale(), 2, "so its effective scale still takes its parent's")
+UIParent._scale = nil
 check(WoW.methodsCalled["Button:SetAttribute"], "a refused call is still recorded for the methods check")
 
 -- A consumer's replacement keeps the refusal.
