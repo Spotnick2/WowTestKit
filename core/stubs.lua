@@ -664,8 +664,13 @@ function Methods.SetMouseClickEnabled(w, on) w._clicks = on == true end
 function Methods.SetMouseMotionEnabled(w, on) w._motion = on == true end
 -- The drag state a test reads (WowTestKit #89): w._moving from StartMoving,
 -- w._sizing from StartSizing (w._sizingPoint its resize point), both false
--- after StopMovingOrSizing. The frame doesn't follow the cursor, and
--- StartMoving on a frame that isn't movable isn't refused (unmeasured).
+-- after StopMovingOrSizing. The frame doesn't follow the cursor.
+-- StartMoving on a frame that isn't movable (no SetMovable(true); a movable
+-- parent doesn't count) raises "Frame:StartMoving(): Frame is not movable"
+-- and starts nothing, as on the client (measured on 1.60.1 from a player's
+-- report, PortalRoulette #68; WowTestKit #129). The error names the
+-- caller's line: level 3, as SetText's. StartSizing on a frame that isn't
+-- resizable isn't refused (unmeasured), and SetResizable isn't modelled.
 -- StartMoving and StopMovingOrSizing are refused in combat on a protected
 -- frame (WoW.PROTECTED), so a drag stopped then stays on. SetResizeBounds
 -- is kept as given in w._resizeBounds ({ minW, minH, maxW, maxH }); sizes
@@ -678,7 +683,10 @@ function Methods.SetMovable(w, on) w._movable = on == true end
 function Methods.IsMovable(w) return w._movable == true end
 function Methods.SetClampedToScreen(w, on) w._clamped = on == true end
 function Methods.IsClampedToScreen(w) return w._clamped == true end
-function Methods.StartMoving(w) w._moving = true end
+function Methods.StartMoving(w)
+    if not w._movable then error("Frame:StartMoving(): Frame is not movable", 3) end
+    w._moving = true
+end
 function Methods.StartSizing(w, point) w._sizing, w._sizingPoint = true, point end
 function Methods.StopMovingOrSizing(w) w._moving, w._sizing, w._sizingPoint = false, false, nil end
 function Methods.SetResizeBounds(w, minW, minH, maxW, maxH) w._resizeBounds = { minW, minH, maxW, maxH } end
