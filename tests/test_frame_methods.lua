@@ -88,6 +88,17 @@ top._scale, mid._scale, leaf._scale = nil, nil, nil
 -- The drag state.
 local win = CreateFrame("Frame", "KitWindow", UIParent)
 check(not win:IsMovable(), "a frame isn't movable until set")
+-- StartMoving on a frame that isn't movable raises, at the caller's line (#129).
+local mok, merr = pcall(function() win:StartMoving() end); local mline = debug.getinfo(1, "l").currentline
+check(not mok and tostring(merr):find("Frame:StartMoving(): Frame is not movable", 1, true),
+    "StartMoving on a frame that isn't movable raises: " .. tostring(merr))
+check(tostring(merr):find("test_frame_methods.lua:" .. mline .. ":", 1, true), "at the caller's line: " .. tostring(merr))
+check(not win._moving, "and starts nothing")
+local handle = CreateFrame("Frame", nil, win)
+win:SetMovable(true)
+check(not pcall(handle.StartMoving, handle), "a movable parent doesn't make its child movable")
+win:SetMovable(false)
+check(not pcall(win.StartMoving, win), "SetMovable(false) makes it unmovable again")
 win:SetMovable(true)
 check(win:IsMovable(), "SetMovable(true) makes it movable")
 win:StartMoving()
@@ -121,6 +132,7 @@ check(#btn._registeredClicks == 1 and btn._registeredClicks[1] == "AnyDown", "a 
 -- nothing changes.
 WoW.templates.KitSecureTemplate = function(w) w._protected = true end
 local secure = CreateFrame("Button", "KitSecureDrag", UIParent, "KitSecureTemplate")
+secure:SetMovable(true)
 secure:StartMoving()
 WoW.combat = true
 secure:StopMovingOrSizing()

@@ -29,6 +29,15 @@ Changes that need no `api=` change, because a consumer they affect fails loudly,
   own and names it in `WOWTESTKIT_PIN`, which both read instead of `tests/kit.pin`. An older
   `tests/kit.lua` still reads `tests/kit.pin`, so a change to it during a run could reach the
   tests. Nothing changes outside `-Compare`, where `WOWTESTKIT_PIN` isn't set.
+- **`StartMoving` on a frame that isn't movable raises (#129)**
+  `"Frame:StartMoving(): Frame is not movable"` at the caller's line and starts nothing, as on the
+  client (measured on 1.60.1 from a player's report, PortalRoulette #68). Only the frame's own
+  `SetMovable(true)` counts; a movable parent doesn't. A test that hits it has found the addon's
+  bug, or its fixture skipped `SetMovable`. In combat a protected frame still refuses
+  `StartMoving` first, without the error. `StartSizing` isn't checked against `SetResizable`
+  (unmeasured). Every kit consumer's tests, run against the kit with this change (`-KitDev`),
+  gave the same results as without it, so none was affected. PortalRoulette's
+  `-- WowTestKit #129:` workaround goes.
 
 ## API 1 → 2
 
