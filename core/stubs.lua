@@ -320,13 +320,19 @@ end
 -- a widget whose own field shadows it,
 --   local W = getmetatable(CreateFrame("Frame")).__index
 --   W.SetPoint(btn, ...)
--- A capitalised key is a method when the type has it on the build, when a
--- Methods implementation exists, or when it's allowed (Kit.allowMethods).
--- The build's and the allowed ones are kept in the table, so every read
--- gives the same function, as on the client; an implementation-only one is
--- looked up again on each read. Any other key reads as nil, as on the
--- client, so a call to it fails where it's made (lower-case keys too:
--- they're fields).
+-- A capitalised key is a method when the type has it on the build (or it's
+-- allowed, Kit.allowMethods), or when a consumer's stub implements it. The
+-- core's own implementations follow the build (WowTestKit #128): a
+-- texture has no SetMovable, an AnimationGroup no IsIgnoringParentScale.
+-- A consumer's Methods.X, new or replacing the core's, reads as present on
+-- every type (#22: the stub's say). coreMethods, filled at the end of this
+-- file, tells them apart: a key is the core's while Methods[k] is still the
+-- core's function. The build's and the allowed ones are kept in the table,
+-- so every read gives the same function, as on the client; an
+-- implementation-only one is looked up again on each read. Any other key
+-- reads as nil, as on the client, so a call to it fails where it's made
+-- (lower-case keys too: they're fields).
+local coreMethods = {}
 local methodTables, widgetMTs, widgetMTSet = {}, {}, {}
 local function widgetMT(wtype)
     if not widgetMTs[wtype] then
@@ -337,7 +343,8 @@ local function widgetMT(wtype)
                 rawset(tbl, k, fn)
                 return fn
             end
-            if Methods[k] then return method(k) end
+            local impl = Methods[k]
+            if impl and impl ~= coreMethods[k] then return method(k) end
             return nil
         end })
         methodTables[wtype], widgetMTs[wtype] = t, { __index = t }
@@ -2445,3 +2452,8 @@ function Kit.strict(allowNil)
         error("read of undefined global '" .. tostring(k) .. "' (not stubbed: is it in the API dump?)", 2)
     end })
 end
+
+-- The core's own implementations, as this file left them (WowTestKit #128):
+-- the method tables give one only to a type that has it on the build. A
+-- consumer's stub, which runs after this, adds or replaces Methods freely.
+for k, fn in pairs(Methods) do coreMethods[k] = fn end

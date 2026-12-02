@@ -23,11 +23,34 @@ eq(CreateFrame("Button").GetMapID, nil, "an allowed pair is that type's only")
 check(not pcall(Kit.allowMethods, { ["Frame:SetBackdrop"] = "" }), "allowing without a reason throws")
 check(not pcall(Kit.allowMethods, { SetBackdrop = "Backdrop.lua" }), "a pair must read Type:Method")
 
--- A Methods implementation reads as present on every type (the stub's say).
+-- A consumer's Methods implementation reads as present on every type (the stub's say).
 WoW.Methods.KitOwnMethod = function() return 7 end
 eq(f:KitOwnMethod(), 7, "an implemented method is callable")
 check(WoW.methodsCalled["Frame:KitOwnMethod"], "and recorded, so checkMethods still catches it")
 WoW.Methods.KitOwnMethod = nil
+
+-- The core's own implementations follow the build (#128).
+local tex = f:CreateTexture()
+local group = f:CreateAnimationGroup()
+check(type(f.SetMovable) == "function" and type(f.RegisterEvent) == "function", "a frame has the core's SetMovable, RegisterEvent")
+eq(tex.SetMovable, nil, "the core's SetMovable reads as nil on a texture")
+eq(tex.RegisterEvent, nil, "and RegisterEvent")
+check(type(tex.SetPoint) == "function", "a texture keeps the core's SetPoint, which it has")
+eq(group.IsIgnoringParentScale, nil, "an AnimationGroup has no IsIgnoringParentScale (#127's review)")
+eq(group.SetIgnoreParentScale, nil, "nor SetIgnoreParentScale")
+local guarded = group.IsIgnoringParentScale and "guard" or "fallback"
+eq(guarded, "fallback", "so a guard takes the client's branch")
+local calls = WoW.methodsCalled["Texture:SetMovable"]
+check(not pcall(function() tex:SetMovable(true) end), "a call to it fails where it's made")
+eq(WoW.methodsCalled["Texture:SetMovable"], calls, "and isn't recorded")
+-- A consumer's replacement of a core method reads on every type, as #22's rule.
+local coreSetMovable = WoW.Methods.SetMovable
+WoW.Methods.SetMovable = function(w, on) w._movable = on end
+check(type(tex.SetMovable) == "function", "a stub's own SetMovable reads on a texture")
+tex:SetMovable(true)
+check(WoW.methodsCalled["Texture:SetMovable"], "and its call is recorded, for checkMethods")
+WoW.Methods.SetMovable = coreSetMovable
+eq(tex.SetMovable, nil, "the core's put back reads as nil again")
 
 -- Animation subtypes: their own methods or Animation's.
 local alpha = CreateFrame("Frame"):CreateAnimationGroup():CreateAnimation("Alpha")

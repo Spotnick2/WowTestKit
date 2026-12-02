@@ -38,6 +38,20 @@ Changes that need no `api=` change, because a consumer they affect fails loudly,
   (unmeasured). Every kit consumer's tests, run against the kit with this change (`-KitDev`),
   gave the same results as without it, so none was affected. PortalRoulette's
   `-- WowTestKit #129:` workaround goes.
+- **The core's methods follow the build (#128).** A core implementation reads as a method only on
+  a type the build gives it (or `Kit.allowMethods`, or a type the build doesn't have). Before,
+  141 of them read on types that lack them (`SetMovable` / `RegisterEvent` on a texture,
+  `SetIgnoreParentScale` on an AnimationGroup, `GetText` on a plain Frame). A call to one now
+  fails where it's made (`attempt to call method 'X' (a nil value)`), as on the client, and a
+  feature check (`if region.SetMovable then`) takes the client's branch. That second change is
+  silent, but it's the client's behaviour. A consumer's own `Methods.X`, new or replacing the
+  core's, still reads on every type (#22). The run against the kit showed:
+  - **123**: `test_options` and `test_sacrifice` call `c:GetText()` on every child of the options
+    panel, plain frames included: `c.GetText and c:GetText()`.
+  - **GlassRaidFrames**: `test_stub` calls each of its `WoW.PROTECTED_METHODS` on a plain Frame,
+    `RegisterForClicks`, `Enable`, `Disable` and `SetEnabled` included, which only a Button has.
+  - **Bugsy**: the addon's `GetStringHeight` check on a Frame and a Button now takes the client's
+    branch. Its 4 `method exists ... GetStringHeight` failures go away.
 
 ## API 1 → 2
 
