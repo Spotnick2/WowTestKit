@@ -959,7 +959,10 @@ function Methods.GetText(fs) return fs._text end
 -- GetStringWidth is the longest line's ("\n" breaks a line), not wrapped.
 -- GetStringHeight wraps each line at the width set (SetWidth / SetSize:
 -- floor(width / 6) characters a line), unwrapped with no width; 0 with no
--- text. A secret text (SetFormattedText) reads as none. A consumer that
+-- text. With SetWordWrap(false) each "\n" line counts once, unwrapped, and
+-- with SetMaxLines(n), n > 0, the count stops at n (WowTestKit #133), so a
+-- test tells a wrapped text from one cut short. A secret text
+-- (SetFormattedText) reads as none. A consumer that
 -- needs other numbers replaces WoW.Methods.GetStringWidth / GetStringHeight.
 -- GetUnboundedStringWidth (WowTestKit #107) is the same number as
 -- GetStringWidth here, and GetUnboundedStringWidthForText(text) is that rule
@@ -997,10 +1000,35 @@ function Methods.GetUnboundedStringWidthForText(fs, text)
     return textWidth(text)
 end
 function Methods.GetStringHeight(fs)
-    local perLine = (fs._width or 0) > 0 and math.max(1, math.floor(fs._width / 6)) or math.huge
+    local wraps = fs._wordWrap ~= false and (fs._width or 0) > 0
+    local perLine = wraps and math.max(1, math.floor(fs._width / 6)) or math.huge
     local n = 0
     for _, line in ipairs(textLines(fs._text)) do n = n + math.max(1, math.ceil(#line / perLine)) end
+    local max = tonumber(fs._maxLines) or 0
+    if max > 0 then n = math.min(n, max) end
     return n * 14
+end
+-- Word wrap and the line limit (WowTestKit #133; SimpleFontStringAPI):
+-- SetWordWrap keeps fs._wordWrap, which CanWordWrap reads (the client has no
+-- GetWordWrap); only true wraps, as with SetMovable. A font string wraps
+-- until set: UI.xsd's FontString wordwrap defaults to true. SetMaxLines
+-- keeps fs._maxLines, which GetMaxLines reads, 0 (no limit) until set on a
+-- FontString (UI.xsd's maxLines default). Both defaults are read in
+-- Blizzard's source, for XML font strings, not measured for
+-- CreateFontString. A ScrollingMessageFrame has SetMaxLines / GetMaxLines
+-- too, its history's size: the same field, 120 until set. Read in
+-- Blizzard's source (wow-ui-source forever, 71139): the intrinsic's
+-- OnPreLoad makes CreateCircularBuffer(120), and GetMaxLines returns its
+-- capacity (ScrollingMessageFrame.xml:13, ScrollingMessageFrame.lua:247,
+-- :337). A chat frame's template sets its own; a consumer that needs one
+-- sets it, or keeps its own stub.
+function Methods.SetWordWrap(fs, wrap) fs._wordWrap = wrap == true end
+function Methods.CanWordWrap(fs) return fs._wordWrap ~= false end
+function Methods.SetMaxLines(w, n) w._maxLines = n end
+function Methods.GetMaxLines(w)
+    if w._maxLines ~= nil then return w._maxLines end
+    if w._type == "ScrollingMessageFrame" then return 120 end
+    return 0
 end
 -- The client formats natively and accepts secrets: with any secret argument,
 -- the arguments are kept unformatted instead of calling string.format (which
