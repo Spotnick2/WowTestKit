@@ -1,7 +1,10 @@
 # Moving to a new Kit.API
 
-`Kit.API` (in `kit.lua`) goes up when a kit change would otherwise change what a consumer's tests
-mean without telling it. A consumer says which API it was written for in `tests/kit.pin`
+`Kit.API` (in `kit.lua`) goes up for a change to the kit's own contract that every consumer must
+act on (API 2: `WoW.tick(elapsed)` started moving the clock, #24). A correction that makes the
+core behave more like the client stays within the API, even when it changes what a test exercises
+without an error: it's listed under the current API, with what it changes silently and the
+consumers it affected. A consumer says which API it was written for in `tests/kit.pin`
 (`api=`). When the pinned kit's API is another one, `Kit.load` stops with the kit's "migrate"
 error instead of running the tests under a meaning they weren't written for.
 
@@ -12,7 +15,10 @@ two pins") once the new `bootstrap/kit.ps1` is in `tests/`.
 
 ## Within API 2
 
-Changes that need no `api=` change, because a consumer they affect fails loudly, with a message:
+Changes to check when you bump an API 2 pin, with no `api=` change. Most fail loudly, with a
+message, where they affect a consumer. Some also change what a test exercises without an error,
+and their entry says so (#128's feature checks): read those against your stub and tests even when
+the counts match.
 
 - **Every test file must end with its result (#109).** The runners pass a file only if it exits 0
   and its last non-blank line is `<name>: N passed, 0 failed`, `<name>: SKIPPED (why)` or
@@ -38,6 +44,22 @@ Changes that need no `api=` change, because a consumer they affect fails loudly,
   (unmeasured). Every kit consumer's tests, run against the kit with this change (`-KitDev`),
   gave the same results as without it, so none was affected. PortalRoulette's
   `-- WowTestKit #129:` workaround goes.
+- **The core's methods follow the build (#128).** A core implementation reads as a method only on
+  a type the build gives it (or `Kit.allowMethods`, or a type the build doesn't have). Before,
+  141 of them read on types that lack them (`SetMovable` / `RegisterEvent` on a texture,
+  `SetIgnoreParentScale` on an AnimationGroup, `GetText` on a plain Frame). A call to one now
+  fails where it's made (`attempt to call method 'X' (a nil value)`), as on the client, and a
+  feature check (`if region.SetMovable then`) takes the client's branch. **That second change is
+  silent**: a test that never checks which side ran stays green while it stops covering the side
+  it was written for. Look at your addon's `if x.Method then` checks on widgets, and make sure each
+  test still reaches the branch it means to. A consumer's own `Methods.X`, new or replacing the
+  core's, still reads on every type (#22). The run against the kit showed:
+  - **123**: `test_options` and `test_sacrifice` call `c:GetText()` on every child of the options
+    panel, plain frames included: `c.GetText and c:GetText()`.
+  - **GlassRaidFrames**: `test_stub` calls each of its `WoW.PROTECTED_METHODS` on a plain Frame,
+    `RegisterForClicks`, `Enable`, `Disable` and `SetEnabled` included, which only a Button has.
+  - **Bugsy**: the addon's `GetStringHeight` check on a Frame and a Button now takes the client's
+    branch. Its 4 `method exists ... GetStringHeight` failures go away.
 
 ## API 1 → 2
 

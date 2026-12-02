@@ -12,8 +12,13 @@ Spotnick2/wow-dev-tools#11.
 - **Consumers pin a commit** (`tests/kit.pin`), locally and in CI. A kit change reaches an addon
   only when its pin is bumped (the wow-propagate skill: one issue per repo, applied when the repo
   is next touched).
-- **Backward compatible**, or bump `Kit.API` in `kit.lua`: an older consumer then fails loudly
-  with a message, never silently changes meaning.
+- **Bump `Kit.API` in `kit.lua` for a change to the kit's own contract** that every consumer
+  must act on (#24: `WoW.tick(elapsed)` started moving the clock). An older consumer then fails
+  loudly, with a message. **A correction that makes the core behave more like the client**
+  (measured, or read in Blizzard's source) stays within the API, even when it changes what a test
+  exercises without an error (#126, #128). It goes in `docs/MIGRATING.md` under the current API,
+  naming its silent part and the consumers the run against the kit showed affected, and its
+  propagate issues name the silent part too. Decided 2026-12-02 on #132, after a Codex consult.
 
 ## What belongs here
 

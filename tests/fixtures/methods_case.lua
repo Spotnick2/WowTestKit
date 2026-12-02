@@ -14,6 +14,10 @@ elseif case == "missing" then
     WoW.Methods.NotARealMethod = function() end
     CreateFrame("Frame"):NotARealMethod()
 elseif case == "wrongtype" then
+    -- The core's RegisterEvent reads as nil on a texture (#128); a stub's
+    -- replacement reads on every type, so the call is recorded and caught.
+    local core = WoW.Methods.RegisterEvent
+    WoW.Methods.RegisterEvent = function(...) return core(...) end
     CreateFrame("Frame"):CreateTexture():RegisterEvent("PLAYER_LOGIN")
 elseif case == "unknowntype" then
     WoW.newWidget("Gizmo"):Show()
@@ -29,11 +33,16 @@ elseif case == "noreason" or case == "allowedlate" then
     allow = { ["Frame:GetMapID"] = case == "allowedlate" and "MapCanvasMixin (Blizzard_MapCanvas)" or "" }
 elseif case == "actor" or case == "actorframe" then
     -- A model scene actor's own methods are in the build (WowTestKit #90); a
-    -- frame's aren't, even with an implementation (Methods.SetPoint).
+    -- frame's aren't. The core's SetPoint reads as nil on it (#128), a
+    -- stub's replacement reads, and checkMethods catches the call.
     local a = CreateFrame("ModelScene"):CreateActor()
     a:SetModelByCreatureDisplayID(1)
     a:SetAutoDress(false)
-    if case == "actorframe" then a:SetPoint("CENTER") end
+    if case == "actorframe" then
+        local core = WoW.Methods.SetPoint
+        WoW.Methods.SetPoint = function(...) return core(...) end
+        a:SetPoint("CENTER")
+    end
 elseif case == "allowed" then
     Kit.allowMethods({ ["Frame:GetMapID"] = "MapCanvasMixin (Blizzard_MapCanvas)" })
     CreateFrame("Frame"):GetMapID()
