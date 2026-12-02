@@ -395,20 +395,30 @@ its model is one the tests rely on.
   `-- WowTestKit #126:` block goes; its `SetIgnoreParentScale` took any true value, the core's
   only `true`.
 - **Word wrap and the line limit** (#133). `SetWordWrap(wrap)` keeps `_wordWrap`, which
-  **`CanWordWrap()`** reads (true until set; only `true` wraps). The client has no `GetWordWrap`:
-  AltStable's and PortalRoulette's stubs define one, which reads on any type (#22) but is a method
-  the build lacks, so a test of it goes to `CanWordWrap`. `SetMaxLines(n)` keeps `_maxLines`, which
-  `GetMaxLines()` reads: 0 (no limit) until set on a FontString, and `nil` until set on a
-  ScrollingMessageFrame, which has the same pair for its history (GlassChat's own stub, default
-  128, still wins). The defaults are read in Blizzard's `UI.xsd` (`wordwrap="true"`,
-  `maxLines="0"`), not measured. **`GetStringHeight` follows them**: with `SetWordWrap(false)`
-  each `"\n"` line counts once, unwrapped, and with `SetMaxLines(n)`, `n > 0`, the count stops at
-  `n`. Silently, a font string set not to wrap (LibGlass's `Font()` does) and measured at a set
-  width now reads fewer lines. The run against the kit, logging every height that changed, found
-  none in any consumer's suite. PortalRoulette's `-- WowTestKit #133:` block goes (its
-  `GetWordWrap` checks become `CanWordWrap`). GlassRaidFrames' `SetWordWrap` kept the value as
-  given, the core keeps `wrap == true`, and its `test_layout` reads `_wordWrap == false` after
-  `SetWordWrap(false)`, the same either way.
+  **`CanWordWrap()`** reads (true until set; only `true` wraps). The client has no `GetWordWrap`.
+  `SetMaxLines(n)` keeps `_maxLines`, which `GetMaxLines()` reads: 0 (no limit) until set on a
+  FontString, and 120 until set on a ScrollingMessageFrame, which has the same pair for its
+  history. The FontString defaults are read in Blizzard's `UI.xsd` (`wordwrap="true"`,
+  `maxLines="0"`), the ScrollingMessageFrame's in its intrinsic (`OnPreLoad` makes a 120-line
+  buffer), none measured. **`GetStringHeight` follows them**: with `SetWordWrap(false)` each
+  `"\n"` line counts once, unwrapped, and with `SetMaxLines(n)`, `n > 0`, the count stops at `n`.
+  Silently, a font string set not to wrap (LibGlass's `Font()` does) and measured at a set width
+  now reads fewer lines. The run against the kit, logging every height that changed, found none in
+  any consumer's suite. Move a stub's setter, getter and field reads together, never the getter
+  alone: the core's `CanWordWrap` reads only `_wordWrap`.
+  - **AltStable**: `tests/wow_stubs.lua:538-539` keep `_wrap` (`SetWordWrap` stores `not not v`
+    and returns the font string; `GetWordWrap` reads it). Drop both, or keep both: dropping only
+    `GetWordWrap` leaves `SetWordWrap` writing `_wrap` while `CanWordWrap` reads `_wordWrap`, so
+    it reports true after `SetWordWrap(false)`. Dropping both moves together: the `GetWordWrap()`
+    reads (`test_roster.lua:2495-2507`, `:2562`; `test_search.lua:186-187`;
+    `test_sheetui.lua:6579`) become `CanWordWrap()`, and `test_sheetui.lua:3387`'s `st._wrap`
+    becomes `st._wordWrap`. The core's `SetWordWrap` returns nothing and keeps `wrap == true`, so a
+    truthy non-boolean no longer wraps; `SetWordWrap(nil)` still turns it off.
+  - **PortalRoulette**: its `-- WowTestKit #133:` block goes as a whole (it keeps `_wordWrap` and
+    `_maxLines` already), and its `GetWordWrap` checks become `CanWordWrap`.
+  - **GlassChat**: its own `SetMaxLines` / `GetMaxLines` (default 128) still win, as before.
+  - **GlassRaidFrames**: its `SetWordWrap` keeps the value as given, the core's `wrap == true`;
+    `test_layout` reads `_wordWrap == false` after `SetWordWrap(false)`, the same either way.
 
 ### Smaller ones (WowTestKit #7, #38, #41, #62, #84, #87, #90, #91)
 

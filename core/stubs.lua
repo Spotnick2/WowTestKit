@@ -1016,15 +1016,19 @@ end
 -- FontString (UI.xsd's maxLines default). Both defaults are read in
 -- Blizzard's source, for XML font strings, not measured for
 -- CreateFontString. A ScrollingMessageFrame has SetMaxLines / GetMaxLines
--- too (its history): the same field, read as nil until set, since UI.xsd
--- gives it no default; a consumer that needs one keeps its own stub.
+-- too, its history's size: the same field, 120 until set. Read in
+-- Blizzard's source (wow-ui-source forever, 71139): the intrinsic's
+-- OnPreLoad makes CreateCircularBuffer(120), and GetMaxLines returns its
+-- capacity (ScrollingMessageFrame.xml:13, ScrollingMessageFrame.lua:247,
+-- :337). A chat frame's template sets its own; a consumer that needs one
+-- sets it, or keeps its own stub.
 function Methods.SetWordWrap(fs, wrap) fs._wordWrap = wrap == true end
 function Methods.CanWordWrap(fs) return fs._wordWrap ~= false end
 function Methods.SetMaxLines(w, n) w._maxLines = n end
 function Methods.GetMaxLines(w)
     if w._maxLines ~= nil then return w._maxLines end
-    if w._type == "FontString" then return 0 end
-    return nil
+    if w._type == "ScrollingMessageFrame" then return 120 end
+    return 0
 end
 -- The client formats natively and accepts secrets: with any secret argument,
 -- the arguments are kept unformatted instead of calling string.format (which
