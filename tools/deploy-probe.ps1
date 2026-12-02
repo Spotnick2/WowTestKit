@@ -32,6 +32,14 @@ $hostDeploy = Join-Path $ForeverProbe "Tools\deploy.ps1"
 if (-not (Test-Path -LiteralPath $hostDeploy)) {
     Write-Error "ForeverProbe checkout not found at $ForeverProbe (or set `$env:FOREVERPROBE)"; exit 1
 }
+# A checkout from before ForeverProbe#47 has no -Module: PowerShell would put
+# the argument in $args, deploy only the host and exit 0 (#131's review).
+if (-not (Get-Command -Name $hostDeploy).Parameters.ContainsKey("Module")) {
+    Write-Error "ForeverProbe at $ForeverProbe has no deploy.ps1 -Module (ForeverProbe#47): update that checkout"; exit 1
+}
+# ForeverProbe runs luac from the folder it deploys, so a relative -Lua is
+# resolved here, against the caller's folder (#131's review).
+$Lua = [IO.Path]::GetFullPath($Lua, (Get-Location).ProviderPath)
 & pwsh -NoProfile -File $hostDeploy -AddOnsPath $AddOnsPath -Module (Join-Path $RepoRoot "tools\WowTestKitProbe") -Lua $Lua
 if ($LASTEXITCODE -ne 0) { Write-Error "probe deploy refused"; exit 1 }
 Write-Host "In game: /reload, then /fp steps tk reparent." -ForegroundColor Green
