@@ -336,7 +336,7 @@ checked again. GlassActionBars' and GlassUnitFrames' `-- WowTestKit #8:` blocks 
   reload doubles the count (`test_locate`: 55 checks became 14,980,609; `test_locate2` was still
   running when the machine ran low on memory).
 
-### Widget methods the stubs had (WowTestKit #78, #89, #92, #97, #104, #107, #126)
+### Widget methods the stubs had (WowTestKit #78, #89, #92, #97, #104, #107, #126, #133)
 
 The core now implements methods most consumers had in their own stub. Each read as a method
 before (it's in the build's lists) and returned nil. A stub's own copy still wins; drop it, unless
@@ -394,6 +394,21 @@ its model is one the tests rely on.
   in the build's API documentation, not measured), so it keeps its flag. LibShowcase's
   `-- WowTestKit #126:` block goes; its `SetIgnoreParentScale` took any true value, the core's
   only `true`.
+- **Word wrap and the line limit** (#133). `SetWordWrap(wrap)` keeps `_wordWrap`, which
+  **`CanWordWrap()`** reads (true until set; only `true` wraps). The client has no `GetWordWrap`:
+  AltStable's and PortalRoulette's stubs define one, which reads on any type (#22) but is a method
+  the build lacks, so a test of it goes to `CanWordWrap`. `SetMaxLines(n)` keeps `_maxLines`, which
+  `GetMaxLines()` reads: 0 (no limit) until set on a FontString, and `nil` until set on a
+  ScrollingMessageFrame, which has the same pair for its history (GlassChat's own stub, default
+  128, still wins). The defaults are read in Blizzard's `UI.xsd` (`wordwrap="true"`,
+  `maxLines="0"`), not measured. **`GetStringHeight` follows them**: with `SetWordWrap(false)`
+  each `"\n"` line counts once, unwrapped, and with `SetMaxLines(n)`, `n > 0`, the count stops at
+  `n`. Silently, a font string set not to wrap (LibGlass's `Font()` does) and measured at a set
+  width now reads fewer lines. The run against the kit, logging every height that changed, found
+  none in any consumer's suite. PortalRoulette's `-- WowTestKit #133:` block goes (its
+  `GetWordWrap` checks become `CanWordWrap`). GlassRaidFrames' `SetWordWrap` kept the value as
+  given, the core keeps `wrap == true`, and its `test_layout` reads `_wordWrap == false` after
+  `SetWordWrap(false)`, the same either way.
 
 ### Smaller ones (WowTestKit #7, #38, #41, #62, #84, #87, #90, #91)
 
