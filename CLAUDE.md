@@ -41,7 +41,7 @@ The kit's probe, `tools/WowTestKitProbe` (`/fp tk`), measures client behaviour a
 (`References\Docs\PROBES.md`). Results go in `docs/FOREVER-PROBE.md`, with the build.
 
 ```powershell
-pwsh -NoProfile -File tools\deploy-probe.ps1                                # ForeverProbe + the probe, then /reload in game
+pwsh -NoProfile -File tools\deploy-probe.ps1                                # ForeverProbe + the probe (its deploy.ps1 -Module), then /reload in game
 & 'C:\Program Files (x86)\Lua\5.1\lua.exe' tests\probe\test_probe.lua    # local only: ForeverProbe is private, CI skips tests\probe
 ```
 
