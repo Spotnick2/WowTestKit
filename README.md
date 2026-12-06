@@ -47,7 +47,10 @@ packaging or release scripts. Those stay in each addon.
    ```
 
 Local runs and CI use the same pinned commit. The local copy is cached in
-`%LOCALAPPDATA%\WowTestKit\<sha>`, outside the repo, and works offline once fetched.
+`%LOCALAPPDATA%\WowTestKit\<sha>`, outside the repo, and works offline once fetched. It is
+filled under `<sha>.lock` beside it, so two runs that fetch the same new pin at once (a test run
+beside a comparison, two comparisons) don't break each other: the second waits for the first.
+A `kit.ps1` from before this lock doesn't take it, so it can still collide with a newer one.
 `tests\run.ps1 -KitDev` runs against the `..\WowTestKit` working copy instead, to try a kit change.
 
 Each `tests/test_*.lua` ends with `done(name)` or `Kit.skip(name, why)`. The runners pass a file
@@ -78,10 +81,16 @@ differs, and, with `-Snapshot`, whether the load snapshot ([docs/ADOPTING.md](do
 section 1) is identical. A commit of the repo gives its whole `tests/kit.pin` (sha, build and
 api), so use one when the bump changes the build: a kit sha replaces `sha=` only.
 `tests/kit.pin` is never written (#137), so a test run started meanwhile runs on it as it is, and
-two comparisons can run at once. A change to it while `-Compare` runs, whatever its bytes (a revert
-of the bump to the old pin's included), is left as it is: the comparison stops (exit 2) at the
-next check (before each side and after the last) and saves the pin as it was in its log folder,
-which is its own (named by the time and the process).
+two comparisons can run at once: each has its own log folder (named by the time and the process),
+and the kit cache is filled under a lock. `-Compare` reads `tests/kit.pin` before each side and
+after the last. If one of those reads finds it changed, whatever its bytes (a revert of the bump
+to the old pin's included), the change is left as it is, the comparison stops (exit 2) and the pin
+as it was is saved in the log folder. That holds even if the change was put back before the
+last read. A change made and put back between two reads isn't seen, and it doesn't change the kit a
+side runs, which comes from that side's own pin file.
+A kit runner from before 87ca66e still reads `tests/kit.pin` for its "note: the kit has data for
+build N; tests\kit.pin selects M" line, so on an old side that old, the note names the new pin's
+build. It's only that note, in the log: the result lines don't depend on it.
 Copy the new `kit.ps1` and `kit.lua` into `tests/` first: they're part of the bump. An older
 `tests/kit.lua` reads `tests/kit.pin`, not its side's fixed pin, so `-Compare` refuses to start
 until it's copied.

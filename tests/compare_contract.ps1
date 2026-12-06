@@ -189,13 +189,19 @@ try {
     if ([IO.File]::ReadAllText((Join-Path $logs "new-kit.pin")) -cne $pinNow) { throw "new-kit.pin isn't tests/kit.pin as it was" }
 
     # A tests/kit.lua from before WOWTESTKIT_PIN reads tests/kit.pin: refused,
-    # since the old side would run on the new pin (#137).
+    # since the old side would run on the new pin (#137). One that names
+    # WOWTESTKIT_PIN only in a comment, even its call, is just as old.
     $kitLuaCopy = Join-Path $repo "tests/kit.lua"
     $kitLuaText = [IO.File]::ReadAllText($kitLuaCopy)
-    [IO.File]::WriteAllText($kitLuaCopy, "for line in io.lines(`"tests/kit.pin`") do end`n")
-    try {
-        Invoke-Compare @('-Compare', 'HEAD', '-Lua', $Lua) 2 @("tests\kit.lua is a copy from before -Compare fixed each side's pin") @("-- old pin") | Out-Null
-    } finally { [IO.File]::WriteAllText($kitLuaCopy, $kitLuaText) }
+    foreach ($oldKitLua in @(
+        "for line in io.lines(`"tests/kit.pin`") do end`n"
+        "-- a later one reads os.getenv(`"WOWTESTKIT_PIN`")`nfor line in io.lines(`"tests/kit.pin`") do end`n"
+    )) {
+        [IO.File]::WriteAllText($kitLuaCopy, $oldKitLua)
+        try {
+            Invoke-Compare @('-Compare', 'HEAD', '-Lua', $Lua) 2 @("tests\kit.lua is a copy from before -Compare fixed each side's pin") @("-- old pin") | Out-Null
+        } finally { [IO.File]::WriteAllText($kitLuaCopy, $kitLuaText) }
+    }
 
     # A writer puts the old pin in tests/kit.pin around each child run, and
     # the new pin back before the parent checks it (#123): the new side still
@@ -266,7 +272,9 @@ try {
     # script editing the pin during that kit's side. Hooked: Compare-WowTestKit
     # dot-sourced, with a git, Get-WowTestKit or Write-Host function that edits
     # the pin while git reads HEAD's pin (before the old side), as the old side
-    # starts, or while the results are printed (after the last run).
+    # starts, or while the results are printed (after the last run). Or a
+    # Get-WowTestKit and Test-Path that edit it as the old side starts and put
+    # it back just before the last check reads it.
     $hooked = Join-Path $root "edit-hooked.ps1"
     Set-Content -LiteralPath $hooked -Value @(
         'param($Repo, $Lua, $Compare, $Mode)'
@@ -283,9 +291,21 @@ try {
         '}'
         # The old side's Get-WowTestKit is the first: the old pin's exact bytes go in as it starts.
         '$realGet = ${function:Get-WowTestKit}'
+        '$script:startPin, $script:edits, $script:undo = [IO.File]::ReadAllBytes($pinFile), 0, 0'
         'function Get-WowTestKit {'
         '    if ($Mode -eq "revert-old" -and $script:oldPin) { [IO.File]::WriteAllText($pinFile, $script:oldPin); $script:oldPin = $null }'
+        '    if ($Mode -eq "undone" -and $script:edits++ -eq 0) { [IO.File]::WriteAllText($pinFile, "sha=edited meanwhile`n") }'
         '    & $realGet @args'
+        '}'
+        # The check after the old side sees the edit; the next look at the pin
+        # (the last check) finds it put back, byte for byte, by someone else.
+        'function Test-Path {'
+        '    $p = "$($args[-1])"'
+        '    if ($Mode -eq "undone" -and $p -and [IO.Path]::GetFullPath($p) -eq [IO.Path]::GetFullPath($pinFile) -and'
+        '        [IO.File]::ReadAllText($pinFile) -ceq "sha=edited meanwhile`n" -and ++$script:undo -eq 2) {'
+        '        [IO.File]::WriteAllBytes($pinFile, $script:startPin)'
+        '    }'
+        '    Microsoft.PowerShell.Management\Test-Path @args'
         '}'
         'function Write-Host {'
         '    if ($Mode -eq "print" -and "$args" -like "result lines:*") { [IO.File]::WriteAllText($pinFile, "sha=edited meanwhile`n") }'
@@ -305,6 +325,9 @@ try {
         # starts. An older kit.ps1 took them for its own and put the bump back.
         @{ What = "to the old pin's bytes, during the old run"; Pin = $k2; Old = "HEAD"; Mode = "revert-old"; Edit = $headPin; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
         @{ What = "after the last run"; Pin = $k1; Old = $k4; Mode = "print"; Edit = $edited; Ran = @("-- new pin", "result lines: 4 of 4 test files identical"); NotRan = @() }
+        # Seen after the old side, then put back before the last check: still
+        # reported, and the pin as it was still saved (#138, Codex P3).
+        @{ What = "seen, then put back"; Pin = $k2; Old = "HEAD"; Mode = "undone"; Edit = "# the pin`r`nsha=$k2 # pinned kit`r`nbuild=70532`r`napi=2`r`n"; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
     )) {
         Set-Pin $c.Pin
         $was = [IO.File]::ReadAllBytes($pin)

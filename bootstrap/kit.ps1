@@ -6,7 +6,9 @@
 
     The cache is %LOCALAPPDATA%\WowTestKit\<sha>, outside the repo. A valid
     cache (HEAD is the pin) is used as it is, offline too; otherwise it is
-    fetched (git, depth 1) and checked to BE the pinned commit.
+    fetched (git, depth 1) and checked to BE the pinned commit, under
+    <sha>.lock beside it: a second process filling the same sha waits, then
+    uses what the first filled.
     -KitDev uses the sibling ..\WowTestKit working copy instead (or
     $env:WOWTESTKIT_DEV), and says so: for testing a kit change.
     $env:WOWTESTKIT_PIN, when set, names the pin file read instead of
@@ -29,7 +31,7 @@
     start while tests/kit.lua is a copy from before WOWTESTKIT_PIN, which
     would. A change to tests/kit.pin while it runs (any bytes, the old pin's
     too) is left as it is, the pin as it was is saved in the logs, and the
-    comparison stops (exit 2). A tests/kit.pin.compare-lock or
+    comparison stops (exit 2), even if the change was put back meanwhile. A tests/kit.pin.compare-lock or
     .compare-backup left by an older kit.ps1, which swapped the pin, makes it
     refuse and say what to do. Each side's full output
     is kept in a WowTestKit-compare-<time>-<pid> folder in %TEMP%. Exit 0: nothing
@@ -76,18 +78,37 @@ function Get-WowTestKit {
                 throw "Refusing a linked WowTestKit cache path: $path"
             }
         }
-        $head = $null
-        if (Test-Path (Join-Path $dir ".git")) { $head = (git -C $dir rev-parse HEAD 2>$null) }
-        if ($head -ne $pin.sha) {
-            # Only this cache folder, named after the pin, is ever replaced.
-            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
-            New-Item -ItemType Directory -Force $dir | Out-Null
-            git -C $dir init --quiet
-            git -C $dir fetch --quiet --depth 1 https://github.com/Spotnick2/WowTestKit.git $pin.sha
-            if ($LASTEXITCODE -ne 0) { throw "could not fetch WowTestKit $($pin.sha) (offline, or not pushed?)" }
-            git -C $dir checkout --quiet FETCH_HEAD
-            $head = (git -C $dir rev-parse HEAD)
-            if ($head -ne $pin.sha) { throw "WowTestKit at $dir is $head, not the pin $($pin.sha)" }
+        $headOf = { if (Test-Path (Join-Path $dir ".git")) { git -C $dir rev-parse HEAD 2>$null } }
+        if ((& $headOf) -ne $pin.sha) {
+            # Filled under <sha>.lock, held open with no sharing, so two
+            # processes (two -Compare, a test run beside one) never fill one
+            # folder at once: the second waits, then finds it filled. A valid
+            # folder is never replaced, so using one needs no lock; HEAD names
+            # the pin only once checkout has written the files.
+            New-Item -ItemType Directory -Force $cacheRoot | Out-Null
+            $lockFile, $lock, $waited = "$dir.lock", $null, $false
+            $deadline = [DateTime]::UtcNow.AddMinutes(5)
+            while (-not $lock) {
+                try { $lock = [IO.File]::Open($lockFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+                catch [IO.IOException] {
+                    if ([DateTime]::UtcNow -gt $deadline) { throw "another process has held $lockFile for 5 minutes: is a fetch of WowTestKit $($pin.sha) stuck?" }
+                    if (-not $waited) { Write-Host "WowTestKit: waiting for another process filling $dir" -ForegroundColor DarkGray; $waited = $true }
+                    Start-Sleep -Milliseconds 200
+                }
+            }
+            try {
+                if ((& $headOf) -ne $pin.sha) {
+                    # Only this cache folder, named after the pin, is ever replaced.
+                    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+                    New-Item -ItemType Directory -Force $dir | Out-Null
+                    git -C $dir init --quiet
+                    git -C $dir fetch --quiet --depth 1 https://github.com/Spotnick2/WowTestKit.git $pin.sha
+                    if ($LASTEXITCODE -ne 0) { throw "could not fetch WowTestKit $($pin.sha) (offline, or not pushed?)" }
+                    git -C $dir checkout --quiet FETCH_HEAD
+                    $head = (git -C $dir rev-parse HEAD)
+                    if ($head -ne $pin.sha) { throw "WowTestKit at $dir is $head, not the pin $($pin.sha)" }
+                }
+            } finally { $lock.Dispose() }   # the file stays: deleting it would let a third process lock a new one
         }
         Write-Host "WowTestKit: $($pin.sha.Substring(0, 7)), build $($pin.build)$from" -ForegroundColor DarkGray
     }
@@ -184,9 +205,11 @@ function Compare-WowTestKit {
     # tests/run.ps1 (Get-WowTestKit), the runner and tests/kit.lua (#123), so
     # tests/kit.pin is never written (#137). A tests/kit.lua from before that
     # reads tests/kit.pin and would run the old side on the new pin's build:
-    # its bump copies the new one first.
+    # its bump copies the new one first. The call to read it, not the name
+    # alone, which a comment could hold.
     $kitLua = Join-Path $RepoRoot "tests/kit.lua"
-    if ((Test-Path -LiteralPath $kitLua) -and -not (Select-String -LiteralPath $kitLua -SimpleMatch -Quiet "WOWTESTKIT_PIN")) {
+    $readsPin = '^(?!\s*--).*os\.getenv\(\s*["'']WOWTESTKIT_PIN["'']\s*\)'
+    if ((Test-Path -LiteralPath $kitLua) -and -not (Select-String -LiteralPath $kitLua -Pattern $readsPin -CaseSensitive -Quiet)) {
         Write-Host "tests\kit.lua is a copy from before -Compare fixed each side's pin: it reads tests\kit.pin, so the old side would run on the new pin. Copy WowTestKit's bootstrap/kit.lua (and kit.ps1) into tests\ first: they're part of the bump." -ForegroundColor Red
         return 2
     }
@@ -243,8 +266,14 @@ function Compare-WowTestKit {
     }
     $newBytes, $logDir, $code = $null, $null, $null
     $b64 = { param($b) if ($b -is [byte[]]) { [Convert]::ToBase64String($b) } }
-    # tests/kit.pin no longer holds the pin read at the start: someone changed it.
-    $changed = { (& $bytesOf $pinPath) -cne (& $b64 $newBytes) }
+    # tests/kit.pin no longer holds the pin read at the start: someone changed
+    # it. Once seen, it stays seen, so the report below is made even if the
+    # pin is put back before its own check.
+    $seen = @{ Changed = $false }
+    $changed = {
+        if ((& $bytesOf $pinPath) -cne (& $b64 $newBytes)) { $seen.Changed = $true }
+        $seen.Changed
+    }
     # The exit code is decided after the check below, which can find an edit.
     try { $code = . {
         $newBytes = [IO.File]::ReadAllBytes($pinPath)
