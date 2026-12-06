@@ -76,25 +76,23 @@ a change to `tests/kit.pin` during a side can't make it run another kit. It prin
 test files whose result line differs (a file Lua stopped shows its error), the summary if it
 differs, and, with `-Snapshot`, whether the load snapshot ([docs/ADOPTING.md](docs/ADOPTING.md),
 section 1) is identical. A commit of the repo gives its whole `tests/kit.pin` (sha, build and
-api), so use one when the bump changes the build: a kit sha replaces `sha=` only. The old pin is
-written into `tests/kit.pin` for its run and the file is put back byte for byte;
-`tests/kit.pin.compare-backup` holds it meanwhile, and exists only once it is complete.
-An edit to `tests/kit.pin` made while it runs is kept, even one back to the old pin's bytes: the
-comparison stops (exit 2) and saves the pin as it was in its log folder, which is its own (named
-by the time and the process). Each swap checks and writes through one handle no other writer can
-open; off Windows that lock is advisory, so only a writer that ignores it and writes in place
-during the swap can still be overwritten.
-`tests/kit.pin.compare-lock`, created atomically, naming the process that made it, and kept until both
-runs are done, makes a second `-Compare` refuse to start. It says whether the first is still
-running (wait for it) or stopped, and then what to do with what it left. The lock records the
-old pin once it is in, and adds a line just before the pin is put back. You're told to move
-the backup over `tests/kit.pin` only when `tests/kit.pin` holds that old pin and the lock has no
-line after the record. Anything else is someone's edit, including the old pin's bytes saved after
-the switch back started, so you're told to keep both files and compare them.
-For a lock that names no process, you check yourself that no `-Compare` is running. Exit 0 means nothing differs and both runs
-passed. 1 means something differs, a run failed, or a run's results couldn't all be read. 2 means
-it couldn't run. Copy the new `kit.ps1` and `kit.lua` into
-`tests/` first: they're part of the bump. An older `tests/kit.lua` reads `tests/kit.pin`, not its side's fixed pin.
+api), so use one when the bump changes the build: a kit sha replaces `sha=` only.
+`tests/kit.pin` is never written (#137), so a test run started meanwhile runs on it as it is, and
+two comparisons can run at once. A change to it while `-Compare` runs, whatever its bytes (a revert
+of the bump to the old pin's included), is left as it is: the comparison stops (exit 2) at the
+next check (before each side and after the last) and saves the pin as it was in its log folder,
+which is its own (named by the time and the process).
+Copy the new `kit.ps1` and `kit.lua` into `tests/` first: they're part of the bump. An older
+`tests/kit.lua` reads `tests/kit.pin`, not its side's fixed pin, so `-Compare` refuses to start
+until it's copied.
+An older `kit.ps1` swapped the old pin into `tests/kit.pin` for its old run, under
+`tests/kit.pin.compare-lock` with a backup in `tests/kit.pin.compare-backup`. If one of those is
+left, `-Compare` refuses to start and says whether that older comparison is still running (wait
+for it) or stopped, and then what to do: move the backup over `tests/kit.pin` only when the pin
+is the old pin the lock recorded, otherwise keep both files and compare them. For a lock that
+names no process, you check yourself that no `-Compare` is running.
+Exit 0 means nothing differs and both runs passed. 1 means something differs, a run failed, or a
+run's results couldn't all be read. 2 means it couldn't run.
 
 ## Resets, call hooks, masks and intrinsics
 

@@ -24,16 +24,14 @@
     names, and prints the test files whose result line differs, then whether the load
     snapshot (the -Snapshot script's output) is identical. -Compare <commit of
     this repo> takes that commit's whole tests/kit.pin (sha, build, api); a
-    40-hex sha that is no commit here replaces only sha=. The old pin is
-    written into tests/kit.pin for its run and the file is put back byte for
-    byte after it; an edit made to it meanwhile is kept, the pin as it was
-    saved in the logs, and the comparison stops (exit 2). tests/kit.pin.compare-lock, created atomically before the
-    pin is read and removed after both runs, makes a second -Compare refuse
-    to start: it says whether the first is still running, or stopped, and
-    then what to do (the lock records the old pin once it is in, so a
-    pin that is neither that nor the backup is kept, with the backup, for
-    you to compare). tests/kit.pin.compare-backup holds the pin while it is
-    changed, and exists only once complete. Each side's full output
+    40-hex sha that is no commit here replaces only sha=. tests/kit.pin is
+    never written (#137): nothing reads it during a side, and it refuses to
+    start while tests/kit.lua is a copy from before WOWTESTKIT_PIN, which
+    would. A change to tests/kit.pin while it runs (any bytes, the old pin's
+    too) is left as it is, the pin as it was is saved in the logs, and the
+    comparison stops (exit 2). A tests/kit.pin.compare-lock or
+    .compare-backup left by an older kit.ps1, which swapped the pin, makes it
+    refuse and say what to do. Each side's full output
     is kept in a WowTestKit-compare-<time>-<pid> folder in %TEMP%. Exit 0: nothing
     differs and every run passed; 1: something differs, or a run failed (its
     identical lines prove nothing); 2: the comparison could not run.
@@ -148,22 +146,6 @@ function Get-WowTestKitResults {
     return @{ Files = $files; Summary = $summary; Ran = $ran }
 }
 
-# -Compare's lock, holding $Content: created with CreateNew, atomic on every
-# system (O_EXCL off Windows), so only one -Compare makes it. $false: it
-# exists already. Not shared until written (on Windows, a reader meanwhile
-# can't open it); a reader that sees it still empty finds no process named,
-# and asks the user to check rather than calling it stopped.
-function New-WowTestKitLock {
-    param([string]$Path, [byte[]]$Content)
-    try { $s = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
-    catch [IO.IOException] {
-        if (Test-Path -LiteralPath $Path) { return $false }
-        throw
-    }
-    try { $s.Write($Content, 0, $Content.Length) } finally { $s.Dispose() }
-    return $true
-}
-
 # A comparison's own log folder in $Root: the time, this process's id, and a
 # number if that's taken. Created without -Force, so two comparisons never
 # share one, even started in the same second (#121).
@@ -174,28 +156,6 @@ function New-WowTestKitLogDir {
         try { New-Item -ItemType Directory -Path $dir -ErrorAction Stop | Out-Null; return $dir }
         catch { if (-not (Test-Path -LiteralPath $dir)) { throw } }
     }
-}
-
-# Replaces the pin's bytes $From with $To, the check and the write through one
-# handle no other writer can open meanwhile (#121): a save can't land between
-# them. On Windows such a save fails instead of being overwritten; elsewhere
-# the share mode is advisory, and an editor or git that replaces the file
-# writes a new one, which the later checks see. $false, with nothing written:
-# the pin doesn't hold $From (or is gone).
-function Switch-WowTestKitPin {
-    param([string]$Path, [byte[]]$From, [byte[]]$To)
-    try { $s = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
-    catch [IO.FileNotFoundException] { return $false }
-    try {
-        $ms = [IO.MemoryStream]::new()
-        $s.CopyTo($ms)
-        if ([Convert]::ToBase64String($ms.ToArray()) -cne [Convert]::ToBase64String($From)) { return $false }
-        $s.Position = 0
-        $s.SetLength(0)
-        $s.Write($To, 0, $To.Length)
-        $s.Flush($true)
-        return $true
-    } finally { $s.Dispose() }
 }
 
 function Compare-WowTestKit {
@@ -220,14 +180,21 @@ function Compare-WowTestKit {
     }
     if ($Compare -cmatch '^-') { Write-Host "-Compare takes a commit or a sha, not '$Compare'" -ForegroundColor Red; return 2 }
 
-    # The lock: created atomically before the pin is read, and kept until both
-    # runs are done, so a second -Compare can neither read this one's old pin
-    # as "the current pin" nor swap the pin under its runs. It names its
-    # process, so a refusal can tell a running -Compare from one that stopped.
-    # The backup is written whole, then renamed into place, before the pin is
-    # changed: when it exists, it is the complete pin as it was.
+    # Each side runs on its own pin file, which $env:WOWTESTKIT_PIN names to
+    # tests/run.ps1 (Get-WowTestKit), the runner and tests/kit.lua (#123), so
+    # tests/kit.pin is never written (#137). A tests/kit.lua from before that
+    # reads tests/kit.pin and would run the old side on the new pin's build:
+    # its bump copies the new one first.
+    $kitLua = Join-Path $RepoRoot "tests/kit.lua"
+    if ((Test-Path -LiteralPath $kitLua) -and -not (Select-String -LiteralPath $kitLua -SimpleMatch -Quiet "WOWTESTKIT_PIN")) {
+        Write-Host "tests\kit.lua is a copy from before -Compare fixed each side's pin: it reads tests\kit.pin, so the old side would run on the new pin. Copy WowTestKit's bootstrap/kit.lua (and kit.ps1) into tests\ first: they're part of the bump." -ForegroundColor Red
+        return 2
+    }
     $bytesOf = { param($p) if (Test-Path -LiteralPath $p) { [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) } }
-    # What to do with what an earlier -Compare left. $holder: its lock's text,
+    # An older kit.ps1 (before #137) swapped the old pin into tests/kit.pin for
+    # its old run, under a lock (pid= and start=, then "old=<base64> end" once
+    # the old pin was in, then "back") and with a backup of the pin. What to
+    # do with what it left. $holder: its lock's text,
     # whose "old=<base64> end" line records the old pin once it is in
     # (#123). Only that pin is the earlier run's to undo: a pin that is
     # neither it nor the backup is someone's edit (made during the run, or
@@ -245,8 +212,7 @@ function Compare-WowTestKit {
         }
         "tests\kit.pin is neither the pin as it was nor the old pin it wrote, so it was edited meanwhile: keep both. Compare tests\kit.pin with $backup, keep in tests\kit.pin the pin you want, then delete $backup"
     }
-    $mine = [Text.Encoding]::ASCII.GetBytes("pid=$PID start=$((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)`n")
-    if (-not (New-WowTestKitLock $lockPath $mine)) {
+    if (Test-Path -LiteralPath $lockPath) {
         # Unreadable: taken as running. Naming no process (no -Compare writes
         # one so, but a hand or another tool might): nothing to check, so
         # whether one runs is the user's to confirm.
@@ -270,25 +236,24 @@ function Compare-WowTestKit {
         }
         return 2
     }
-    # $ours: tests/kit.pin holds the old pin this run wrote, not yet put back.
-    # $edited: the switch back found the pin edited.
-    $newBytes, $oldBytes, $madeBackup, $logDir, $ours, $edited, $code = $null, $null, $false, $null, $false, $false, $null
+    if (Test-Path -LiteralPath $backup) {
+        # Its lock is gone, and with it the record of its old pin.
+        Write-Host "$backup is left from an earlier -Compare: $(& $backupAdvice $null). Then run again." -ForegroundColor Red
+        return 2
+    }
+    $newBytes, $logDir, $code = $null, $null, $null
     $b64 = { param($b) if ($b -is [byte[]]) { [Convert]::ToBase64String($b) } }
-    # The exit code is decided after the cleanup below, which can find an edit.
+    # tests/kit.pin no longer holds the pin read at the start: someone changed it.
+    $changed = { (& $bytesOf $pinPath) -cne (& $b64 $newBytes) }
+    # The exit code is decided after the check below, which can find an edit.
     try { $code = . {
-        if (Test-Path -LiteralPath $backup) {
-            # Its lock is gone, and with it the record of its old pin.
-            Write-Host "$backup is left from an earlier -Compare: $(& $backupAdvice $null). Then run again." -ForegroundColor Red
-            return 2
-        }
         $newBytes = [IO.File]::ReadAllBytes($pinPath)
-        $partial = "$backup.partial"
-        [IO.File]::WriteAllBytes($partial, $newBytes)
-        [IO.File]::Move($partial, $backup)
-        $madeBackup = $true
         # The old pin: a commit of this repo gives its whole tests/kit.pin; a kit
-        # sha replaces sha= in the current one.
-        $newLines = @(Get-Content -LiteralPath $pinPath)
+        # sha replaces sha= in the current one. The lines are those bytes, not a
+        # second read.
+        $reader = [IO.StreamReader]::new([IO.MemoryStream]::new($newBytes), $true)
+        $text = try { $reader.ReadToEnd() -replace '\r?\n\z', '' } finally { $reader.Dispose() }
+        $newLines = if ($text) { @($text -split '\r?\n') } else { @() }
         $oldLines, $from, $shaForm = $null, $null, $false
         git -C $RepoRoot rev-parse --verify --quiet "$Compare^{commit}" *> $null
         if ($LASTEXITCODE -eq 0) {
@@ -353,44 +318,18 @@ function Compare-WowTestKit {
             @{ Results = $r; Code = $code; Snapshot = $snap; SnapshotCode = $snapCode }
         }
 
-        # The old pin goes in only over the pin read at the start, and is put
-        # back only while it still holds the old pin this run wrote: anything
-        # else is an edit made meanwhile (an editor, a branch switch, even to
-        # those same bytes), kept, and the comparison stops (#121). The cleanup
-        # below says so.
+        # tests/kit.pin stays as it is (#137). A change to it, any bytes (the
+        # old pin's too: a revert of the bump), means the pin compared is no
+        # longer the one there: checked before each side and after the last,
+        # so the comparison stops at the first it sees, and the check below
+        # says so. A save of the same bytes changes nothing a side reads.
         $oldBytes = [Text.UTF8Encoding]::new($false).GetBytes(($oldLines -join "`n") + "`n")
-        # The lock records the old pin once it is in, so a stale lock's advice
-        # can tell it from someone's edit (#123): not before the switch, which
-        # may refuse a pin someone saved with those same bytes. A stop between
-        # the switch and the record leaves no record, so the advice keeps both.
-        # Appended after the pid= line, which still comes first; a reader may
-        # open the lock meanwhile. Before the switch back, a "back" line ends
-        # that phase: from then on the old pin's bytes are someone's save.
-        $appendLock = {
-            param([string]$text)
-            $bytes = [Text.Encoding]::ASCII.GetBytes($text)
-            $s = [IO.File]::Open($lockPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
-            try { $s.Write($bytes, 0, $bytes.Length); $s.Flush($true) } finally { $s.Dispose() }
-        }
         try {
-            try {
-                if (-not (Switch-WowTestKitPin $pinPath $newBytes $oldBytes)) { return 2 }
-                $ours = $true   # first: the pin is put back even if the record fails
-                & $appendLock "old=$(& $b64 $oldBytes) end`n"
-                $oldSide = & $runSide "old" $oldBytes
-            } finally {
-                # $ours stays set only if the switch back fails. A refused one
-                # is an edit, even when the pin now holds the startup bytes
-                # again (a git restore): the old run may have read them.
-                if ($ours) {
-                    try { & $appendLock "back`n" }
-                    finally { $edited = -not (Switch-WowTestKitPin $pinPath $oldBytes $newBytes); $ours = $false }
-                }
-            }
-            # A later edit is the check after the new run's, or the cleanup's.
-            if ($edited) { return 2 }
+            if (& $changed) { return 2 }
+            $oldSide = & $runSide "old" $oldBytes
+            if (& $changed) { return 2 }
             $newSide = & $runSide "new" $newBytes
-            if ((& $bytesOf $pinPath) -cne (& $b64 $newBytes)) { return 2 }
+            if (& $changed) { return 2 }
         } finally { $env:WOWTESTKIT, $env:WOWTESTKIT_PIN = $savedKit, $savedPin }
 
         # The result lines that differ, in the old run's order.
@@ -459,26 +398,14 @@ function Compare-WowTestKit {
         Write-Host "full outputs: $logDir" -ForegroundColor DarkGray
         if ($differ -or $broken) { return 1 } else { return 0 }
     } } finally {
-        # Released only once the pin is back: until then the lock and the backup
-        # stay, and the next -Compare says what to do.
-        $now = if ($madeBackup) { & $bytesOf $pinPath }
-        if (-not $madeBackup) {
-            Remove-Item -LiteralPath $lockPath   # the pin was never changed
-        } elseif ($ours -and $now -ceq (& $b64 $oldBytes)) {
-            Write-Host "tests\kit.pin could not be put back: move $backup over it, then delete $lockPath" -ForegroundColor Red
-        } elseif (-not $edited -and $now -ceq (& $b64 $newBytes)) {
-            Remove-Item -LiteralPath $backup
-            Remove-Item -LiteralPath $lockPath
-        } else {
-            # Someone else's edit (or a restore it refused), kept. The pin as it
-            # was goes to this comparison's logs, so nothing is lost.
+        # Someone's edit, left as it is. The pin as it was goes to this
+        # comparison's logs, so nothing is lost.
+        if ($null -ne $newBytes -and (& $changed)) {
             if (-not $logDir) { $logDir = New-WowTestKitLogDir }
             $was = Join-Path $logDir "kit.pin.before"
             [IO.File]::WriteAllBytes($was, $newBytes)
-            Remove-Item -LiteralPath $backup
-            Remove-Item -LiteralPath $lockPath
             Write-Host "tests\kit.pin was changed while -Compare ran: it is left as it is, and the comparison stopped. tests\kit.pin as it was before is in $was" -ForegroundColor Red
-            $code = 2   # even if both runs finished: they may have read the edit
+            $code = 2   # even if both runs finished: what they compared isn't the pin now
         }
     }
     return $code
