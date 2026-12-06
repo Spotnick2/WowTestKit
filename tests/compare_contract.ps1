@@ -138,16 +138,18 @@ try {
             'local n = f:read("*l") f:close()'
             'if n == "crash" then n = "3" end'
             'print("test_d d: " .. n .. " passed, 0 failed")')
-        # Each line of snap.txt, then whether the lock and the backup are there
-        # while it runs. The lock's text is added to lock-seen.txt.
+        # Each line of snap.txt, then whether a lock or a backup is there while
+        # it runs (#137: never). tests/kit.pin as it finds it is added to
+        # pin-seen.txt.
         'snapshot.lua' = @(
             'dofile("tests/kit.lua")'
             'print("## named frames")'
             'for l in io.lines(os.getenv("WOWTESTKIT") .. "/snap.txt") do print(l) end'
             'local lock, backup = io.open("tests/kit.pin.compare-lock", "rb"), io.open("tests/kit.pin.compare-backup")'
             'print((lock and "lock" or "no lock") .. ", " .. (backup and "backup" or "no backup"))'
-            'if lock then local s = assert(io.open("lock-seen.txt", "ab")) s:write(lock:read("*a")) s:close() lock:close() end'
+            'if lock then lock:close() end'
             'if backup then backup:close() end'
+            'local p = assert(io.open("tests/kit.pin", "rb")) local s = assert(io.open("pin-seen.txt", "ab")) s:write(p:read("*a")) s:close() p:close()'
             # An edit to the pin while the comparison runs (the kit's edit.txt).
             'local e = io.open(os.getenv("WOWTESTKIT") .. "/edit.txt", "rb")'
             'if e then local t = e:read("*a") e:close() local p = assert(io.open("tests/kit.pin", "wb")) p:write(t) p:close() end')
@@ -168,24 +170,38 @@ try {
         "test_d d.lua", "  old: test_d d: 3 passed, 0 failed", "  new: test_d d: 4 passed, 0 failed",
         "result lines: 2 of 4 test files identical", "load snapshot: identical (3 lines, exit 0)"
     ) @("test_b.lua", "test_c.lua", "summary", "FAILED")
-    # The lock was held through both runs: each snapshot saw it.
+    # tests/kit.pin was never written (#137): both snapshots found the new pin
+    # in it, byte for byte, and no lock or backup beside it.
     $logs = [regex]::Match($out, 'full outputs: (.+)').Groups[1].Value.Trim()
     if ((Split-Path -Leaf $logs) -cnotmatch '^WowTestKit-compare-[0-9]{8}-[0-9]{6}-[0-9]+$') { throw "The logs aren't in a folder of their own: $logs" }
     foreach ($side in 'old', 'new') {
-        if ((Get-Content -LiteralPath (Join-Path $logs "$side-snapshot.txt")) -notcontains "lock, backup") {
-            throw "The $side run didn't see tests/kit.pin.compare-lock and .compare-backup"
+        if ((Get-Content -LiteralPath (Join-Path $logs "$side-snapshot.txt")) -notcontains "no lock, no backup") {
+            throw "The $side run found a tests/kit.pin.compare-lock or .compare-backup"
         }
         # Each side ran on its own fixed pin (#123), saved in the logs.
         if (-not (Test-Path -LiteralPath (Join-Path $logs "$side-kit.pin"))) { throw "No $side-kit.pin in the logs" }
     }
-    # The lock records the old pin (HEAD's, as -Compare HEAD writes it) after
-    # its pid= line, and the new side sees a "back" line after it (#123).
-    $seen = [IO.File]::ReadAllText((Join-Path $repo "lock-seen.txt"))
-    Remove-Item -LiteralPath (Join-Path $repo "lock-seen.txt")
-    $headOld = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("# the pin`nsha=$k1 # pinned kit`nbuild=70532`napi=2`n"))
-    $lockRx = "pid=[0-9]+ start=[0-9]+`nold=$([regex]::Escape($headOld)) end`n"
-    if ($seen -cnotmatch "^($lockRx)\1back`n$") { throw "The lock doesn't record the old pin, then its end, by side: '$seen'" }
-    if ([IO.File]::ReadAllText((Join-Path $logs "new-kit.pin")) -cne [IO.File]::ReadAllText($pin)) { throw "new-kit.pin isn't tests/kit.pin as it was" }
+    $seen = [IO.File]::ReadAllText((Join-Path $repo "pin-seen.txt"))
+    $pinNow = [IO.File]::ReadAllText($pin)
+    if ($seen -cne "$pinNow$pinNow") { throw "tests/kit.pin wasn't the new pin through both sides (#137): '$seen'" }
+    $headOld = "# the pin`nsha=$k1 # pinned kit`nbuild=70532`napi=2`n"   # HEAD's, as -Compare HEAD fixes it
+    if ([IO.File]::ReadAllText((Join-Path $logs "old-kit.pin")) -cne $headOld) { throw "old-kit.pin isn't HEAD's pin" }
+    if ([IO.File]::ReadAllText((Join-Path $logs "new-kit.pin")) -cne $pinNow) { throw "new-kit.pin isn't tests/kit.pin as it was" }
+
+    # A tests/kit.lua from before WOWTESTKIT_PIN reads tests/kit.pin: refused,
+    # since the old side would run on the new pin (#137). One that names
+    # WOWTESTKIT_PIN only in a comment, even its call, is just as old.
+    $kitLuaCopy = Join-Path $repo "tests/kit.lua"
+    $kitLuaText = [IO.File]::ReadAllText($kitLuaCopy)
+    foreach ($oldKitLua in @(
+        "for line in io.lines(`"tests/kit.pin`") do end`n"
+        "-- a later one reads os.getenv(`"WOWTESTKIT_PIN`")`nfor line in io.lines(`"tests/kit.pin`") do end`n"
+    )) {
+        [IO.File]::WriteAllText($kitLuaCopy, $oldKitLua)
+        try {
+            Invoke-Compare @('-Compare', 'HEAD', '-Lua', $Lua) 2 @("tests\kit.lua is a copy from before -Compare fixed each side's pin") @("-- old pin") | Out-Null
+        } finally { [IO.File]::WriteAllText($kitLuaCopy, $kitLuaText) }
+    }
 
     # A writer puts the old pin in tests/kit.pin around each child run, and
     # the new pin back before the parent checks it (#123): the new side still
@@ -248,62 +264,75 @@ try {
     # No snapshot script: said, not hidden.
     Invoke-Compare @('-Compare', $k4, '-Lua', $Lua) 0 @("load snapshot: not compared") | Out-Null
 
-    # An edit to tests/kit.pin while -Compare runs (#121): kept, the pin as it
-    # was saved in the logs, nothing left behind, and exit 2. Edits to exactly
-    # the old pin's bytes too: only the pin this run wrote is its to put back.
+    # An edit to tests/kit.pin while -Compare runs (#121): left as it is, the
+    # pin as it was saved in the logs, nothing left behind, and exit 2, at the
+    # first check that sees it. Edits to exactly the old pin's bytes too (#137:
+    # a revert of the bump while the old side runs).
     # Direct: kit.ps1 run as a consumer runs it, a fixture kit's snapshot
     # script editing the pin during that kit's side. Hooked: Compare-WowTestKit
-    # dot-sourced, with a git or Write-Host function that edits the pin while
-    # git reads HEAD's pin (before the old pin goes in) or while the results
-    # are printed (after the last run).
+    # dot-sourced, with a git, Get-WowTestKit or Write-Host function that edits
+    # the pin while git reads HEAD's pin (before the old side), as the old side
+    # starts, or while the results are printed (after the last run). Or a
+    # Get-WowTestKit and Test-Path that edit it as the old side starts and put
+    # it back just before the last check reads it.
     $hooked = Join-Path $root "edit-hooked.ps1"
     Set-Content -LiteralPath $hooked -Value @(
-        'param($Repo, $Lua, $Compare, $Mode, $Seen)'
+        'param($Repo, $Lua, $Compare, $Mode)'
         '. (Join-Path $Repo "tests/kit.ps1")'
         '$pinFile = Join-Path $Repo "tests/kit.pin"'
         '$realGit = (Get-Command git -CommandType Application | Select-Object -First 1).Source'
+        '$script:oldPin = $null'
         'function git {'
         '    $r = & $realGit @args'
         '    if ($Mode -eq "git-edit" -and $args -contains "show") { [IO.File]::WriteAllText($pinFile, "sha=edited meanwhile`n") }'
         '    if ($Mode -eq "git-old" -and $args -contains "show") { [IO.File]::WriteAllText($pinFile, (($r -join "`n") + "`n")) }'
+        '    if ($args -contains "show") { $script:oldPin = ($r -join "`n") + "`n" }'
         '    $r'
+        '}'
+        # The old side's Get-WowTestKit is the first: the old pin's exact bytes go in as it starts.
+        '$realGet = ${function:Get-WowTestKit}'
+        '$script:startPin, $script:edits, $script:undo = [IO.File]::ReadAllBytes($pinFile), 0, 0'
+        'function Get-WowTestKit {'
+        '    if ($Mode -eq "revert-old" -and $script:oldPin) { [IO.File]::WriteAllText($pinFile, $script:oldPin); $script:oldPin = $null }'
+        '    if ($Mode -eq "undone" -and $script:edits++ -eq 0) { [IO.File]::WriteAllText($pinFile, "sha=edited meanwhile`n") }'
+        '    & $realGet @args'
+        '}'
+        # The check after the old side sees the edit; the next look at the pin
+        # (the last check) finds it put back, byte for byte, by someone else.
+        'function Test-Path {'
+        '    $p = "$($args[-1])"'
+        '    if ($Mode -eq "undone" -and $p -and [IO.Path]::GetFullPath($p) -eq [IO.Path]::GetFullPath($pinFile) -and'
+        '        [IO.File]::ReadAllText($pinFile) -ceq "sha=edited meanwhile`n" -and ++$script:undo -eq 2) {'
+        '        [IO.File]::WriteAllBytes($pinFile, $script:startPin)'
+        '    }'
+        '    Microsoft.PowerShell.Management\Test-Path @args'
         '}'
         'function Write-Host {'
         '    if ($Mode -eq "print" -and "$args" -like "result lines:*") { [IO.File]::WriteAllText($pinFile, "sha=edited meanwhile`n") }'
         '    Microsoft.PowerShell.Utility\Write-Host @args'
         '}'
-        # The lock's text as each switch of the pin finds it, to $Seen (#123).
-        '$realSwitch = ${function:Switch-WowTestKitPin}'
-        'function Switch-WowTestKitPin {'
-        '    [IO.File]::AppendAllText($Seen, [IO.File]::ReadAllText("$pinFile.compare-lock") + "--`n")'
-        '    & $realSwitch @args'
-        '}'
         'exit (Compare-WowTestKit -Compare $Compare -Lua $Lua -RepoRoot $Repo)')
     $edited = "sha=edited meanwhile`n"
-    $headPin = "# the pin`nsha=$k1 # pinned kit`nbuild=70532`napi=2`n"   # HEAD's, as -Compare HEAD writes it
+    $headPin = "# the pin`nsha=$k1 # pinned kit`nbuild=70532`napi=2`n"   # HEAD's, as -Compare HEAD fixes it
     $kitOld = "sha=$k1`n# the pin`nbuild=70532`napi=2`n"                 # -Compare <k1> over this pin
     foreach ($c in @(
         @{ What = "during the old run"; Pin = $k1; Old = $k11; Edit = $edited; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
         @{ What = "during the new run"; Pin = $k11; Old = $k1; Edit = $edited; Ran = @("-- old pin", "-- new pin"); NotRan = @("result lines") }
         @{ What = "to the old pin, during the new run"; Pin = $k12; Old = $k1; Edit = $kitOld; Ran = @("-- new pin"); NotRan = @("result lines") }
-        # A git restore of the startup pin during the old run: the old run may have read it.
-        @{ What = "back to the startup pin, during the old run"; Pin = $k1; Old = $k13; Edit = "# the pin`r`nsha=$k1 # pinned kit`r`nbuild=70532`r`napi=2`r`n"; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
-        # Seen: the lock at each switch. A refused switch in finds no record
-        # of the old pin, which was never in; a normal run records it only
-        # after the switch in, and ends it before the switch back (#123).
-        @{ What = "before the old pin goes in"; Pin = $k2; Old = "HEAD"; Mode = "git-edit"; Edit = $edited; Ran = @(); NotRan = @("-- old pin"); Seen = '^pid=\S+ start=\S+\n--\n$' }
-        @{ What = "to the old pin, before it goes in"; Pin = $k2; Old = "HEAD"; Mode = "git-old"; Edit = $headPin; Ran = @(); NotRan = @("-- old pin"); Seen = '^pid=\S+ start=\S+\n--\n$' }
-        @{ What = "after the last run"; Pin = $k1; Old = $k4; Mode = "print"; Edit = $edited; Ran = @("-- new pin", "result lines: 4 of 4 test files identical"); NotRan = @()
-           Seen = '^(pid=\S+ start=\S+\n)--\n\1old=[A-Za-z0-9+/=]+ end\nback\n--\n$' }
+        @{ What = "before the old run"; Pin = $k2; Old = "HEAD"; Mode = "git-edit"; Edit = $edited; Ran = @(); NotRan = @("-- old pin") }
+        @{ What = "to the old pin, before the old run"; Pin = $k2; Old = "HEAD"; Mode = "git-old"; Edit = $headPin; Ran = @(); NotRan = @("-- old pin") }
+        # #137: the bump reverted to the very bytes the old side runs on, as it
+        # starts. An older kit.ps1 took them for its own and put the bump back.
+        @{ What = "to the old pin's bytes, during the old run"; Pin = $k2; Old = "HEAD"; Mode = "revert-old"; Edit = $headPin; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
+        @{ What = "after the last run"; Pin = $k1; Old = $k4; Mode = "print"; Edit = $edited; Ran = @("-- new pin", "result lines: 4 of 4 test files identical"); NotRan = @() }
+        # Seen after the old side, then put back before the last check: still
+        # reported, and the pin as it was still saved (#138, Codex P3).
+        @{ What = "seen, then put back"; Pin = $k2; Old = "HEAD"; Mode = "undone"; Edit = "# the pin`r`nsha=$k2 # pinned kit`r`nbuild=70532`r`napi=2`r`n"; Ran = @("-- old pin"); NotRan = @("-- new pin", "result lines") }
     )) {
         Set-Pin $c.Pin
         $was = [IO.File]::ReadAllBytes($pin)
         if ($c.Mode) {
-            $seenFile = Join-Path $root "switch-locks.txt"
-            if (Test-Path -LiteralPath $seenFile) { Remove-Item -LiteralPath $seenFile }
-            $out = (& $pwsh -NoProfile -File $hooked -Repo $repo -Lua $Lua -Compare $c.Old -Mode $c.Mode -Seen $seenFile 2>&1) -join "`n"; $got = $LASTEXITCODE
-            $seen = if (Test-Path -LiteralPath $seenFile) { [IO.File]::ReadAllText($seenFile) }
-            if ("$seen" -cnotmatch $c.Seen) { throw "an edit $($c.What): the lock at each switch: '$seen'" }
+            $out = (& $pwsh -NoProfile -File $hooked -Repo $repo -Lua $Lua -Compare $c.Old -Mode $c.Mode 2>&1) -join "`n"; $got = $LASTEXITCODE
         } else {
             Push-Location $repo
             try { $out = (& $pwsh -NoProfile -File (Join-Path $repo "tests/kit.ps1") -Compare $c.Old -Snapshot snapshot.lua -Lua $Lua 2>&1) -join "`n"; $got = $LASTEXITCODE }
@@ -324,9 +353,15 @@ try {
             if (Test-Path -LiteralPath $f) { throw "${what}: $f was left behind" }
         }
     }
+    # A save of the startup pin's own bytes during the old run (a git restore
+    # with nothing to restore): no change, since tests/kit.pin was never
+    # swapped (#137), and each side read its own pin anyway.
     Set-Pin $k1
+    Invoke-Compare @('-Compare', $k13, '-Snapshot', 'snapshot.lua', '-Lua', $Lua) 0 @(
+        "result lines: 4 of 4 test files identical", "load snapshot: identical"
+    ) @("was changed while -Compare ran") | Out-Null
 
-    # The old pin can't be fetched: the pin is put back, the backup removed.
+    # The old pin can't be fetched: nothing is left behind.
     Invoke-Compare @('-Compare', ('0' * 40), '-Lua', $Lua) 2 @("could not fetch WowTestKit") | Out-Null
     if (Test-Path -LiteralPath "$pin.compare-backup") { throw "A failed old run left the backup" }
 
@@ -335,8 +370,9 @@ try {
     Invoke-Compare @('-Compare', 'no-such-ref', '-Lua', $Lua) 2 @("is neither") | Out-Null
     Invoke-Compare @() 2 @("usage:") | Out-Null
 
-    # What an earlier -Compare left: the refusal says whether it runs and what to
-    # do, and touches nothing. A lock names its process; this one's id with
+    # What an earlier -Compare of an older kit.ps1 (before #137, which swapped
+    # the pin) left: the refusal says whether it runs and what to do, and
+    # touches nothing. A lock names its process; this one's id with
     # another start time is a process that stopped.
     $lockFile, $backupFile = "$pin.compare-lock", "$pin.compare-backup"
     $live = "pid=$PID start=$((Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks)`n"
@@ -390,30 +426,7 @@ try {
             if ($null -ne $f.Value) { Remove-Item -LiteralPath $f.Key }
         }
     }
-    # kit.ps1's own New-WowTestKitLock creates the lock with its content and
-    # refuses an existing one without touching it.
     . (Join-Path $repo "tests/kit.ps1")
-    $content = [Text.Encoding]::ASCII.GetBytes("pid=1 start=2`n")
-    $other = [Text.Encoding]::ASCII.GetBytes("pid=3 start=4`n")
-    if ((New-WowTestKitLock $lockFile $content) -ne $true) { throw "New-WowTestKitLock didn't make a new lock" }
-    if ((New-WowTestKitLock $lockFile $other) -ne $false) { throw "New-WowTestKitLock took an existing lock" }
-    if ([IO.File]::ReadAllText($lockFile) -cne "pid=1 start=2`n") { throw "New-WowTestKitLock changed an existing lock" }
-    Remove-Item -LiteralPath $lockFile
-    # Switch-WowTestKitPin: replaces only the bytes it expects, and not while
-    # another handle has the pin open, so a writer can't slip in between its
-    # check and its write (#121).
-    $a, $b = [Text.Encoding]::ASCII.GetBytes("sha=a`n"), [Text.Encoding]::ASCII.GetBytes("sha=b`n")
-    [IO.File]::WriteAllBytes($pin, $a)
-    if ((Switch-WowTestKitPin $pin $b $a) -ne $false -or [IO.File]::ReadAllText($pin) -cne "sha=a`n") { throw "Switch-WowTestKitPin replaced bytes it didn't expect" }
-    if ((Switch-WowTestKitPin $pin $a $b) -ne $true -or [IO.File]::ReadAllText($pin) -cne "sha=b`n") { throw "Switch-WowTestKitPin didn't replace the bytes it expected" }
-    $held = [IO.File]::Open($pin, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
-    try {
-        $refused = try { $null = Switch-WowTestKitPin $pin $b $a; $false } catch [IO.IOException] { $true }
-        if (-not $refused) { throw "Switch-WowTestKitPin wrote while another handle had the pin open" }
-    } finally { $held.Dispose() }
-    if ([IO.File]::ReadAllText($pin) -cne "sha=b`n") { throw "Switch-WowTestKitPin changed a pin held open" }
-    if ((Switch-WowTestKitPin (Join-Path $root "no-such-pin") $a $b) -ne $false) { throw "Switch-WowTestKitPin: a missing pin isn't `$false" }
-    Set-Pin $k1
     # Two comparisons started in the same second get their own log folders (#121).
     $logRoot = Join-Path $root "logs"
     New-Item -ItemType Directory -Path $logRoot | Out-Null
@@ -426,7 +439,7 @@ try {
     }
     if (@(Get-ChildItem -LiteralPath $logRoot).Count -ne 2) { throw "Expected two log folders in $logRoot" }
 
-    Write-Host "kit.ps1 -Compare: both forms, the snapshot, the refusals; tests/kit.pin put back each time."
+    Write-Host "kit.ps1 -Compare: both forms, the snapshot, the refusals; tests/kit.pin never written."
 } finally {
     foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
     $resolved = (Resolve-Path -LiteralPath $root -ErrorAction SilentlyContinue).Path
