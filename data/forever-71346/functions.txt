@@ -6223,7 +6223,6 @@ ContainerFrame_UpdateLockedItem
 ContainerFrame_UpdatePortraitPosition
 ContainsIf
 ContributionCollectionFrame_LoadUI
-ConvertID
 ConvertItemToBindToAccount
 ConvertPixelsToUI
 ConvertSecondsToUnits
@@ -8255,8 +8254,6 @@ GetSuggestedGroupSize
 GetTabardCreationCost
 GetTabardInfo
 GetTableColor
-GetTableLength
-GetTalentData
 GetTalentInfoByID
 GetTalentInfoBySpecialization
 GetTalentLink
@@ -8376,7 +8373,6 @@ GetWebTicket
 GetWorldElapsedTime
 GetWorldElapsedTimers
 GetWorldMapActionButtonSpellInfo
-GetWorldMapID
 GetWorldPVPQueueStatus
 GetWowStyle1ArrowButtonShadowlessState
 GetWowStyle1ArrowButtonState
@@ -8875,7 +8871,6 @@ IsVoiceTranscription
 IsWargame
 IsWatchingHonorAsXP
 IsWindowsClient
-IsWorldMapAvailable
 IsWritableRestrictedTable
 IsXPUserDisabled
 IsZero
