@@ -36,6 +36,16 @@ local u = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 u:SetFont("Fonts\\ARIALN.TTF", 9, "")
 eq(u:GetFontObject(), nil, "or SetFont a file")
 eq(f:CreateFontString(nil, "OVERLAY", "KitNoSuchFont"):GetFontObject(), nil, "nil for a template the core hasn't")
+-- The object is the one the template named when the string was made: a test's
+-- stand-in, then the global put back, changes no string already made.
+local real, standIn = GameFontHighlight, {}
+local before = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+GameFontHighlight = standIn
+local during = f:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+eq(before:GetFontObject(), real, "rebinding the global leaves an existing string alone")
+eq(during:GetFontObject(), standIn, "a string made meanwhile has the stand-in")
+GameFontHighlight = real
+eq(during:GetFontObject(), standIn, "and keeps it once the global is put back")
 
 -- Its font, and nothing on it that isn't modelled.
 local file, size, flags = GameTooltipHeaderText:GetFont()

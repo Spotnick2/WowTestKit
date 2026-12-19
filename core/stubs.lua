@@ -870,10 +870,13 @@ function Methods.CreateTexture(w, name, layer, template, sublevel)
     return t
 end
 -- The template is a font (a font object's name, "GameFontNormal"): it gives
--- the font string its font (WowTestKit #69), kept in _fontTemplate.
+-- the font string its font (WowTestKit #69), kept in _fontTemplate. The font
+-- object that name is now, if any, is kept too (#152, GetFontObject): a test
+-- that rebinds the global later doesn't change this string's font.
 function Methods.CreateFontString(w, name, layer, template)
     local fs = addRegion(w, newWidget("FontString", w, name))
     fs._fontTemplate = template
+    fs._templateFontObject = template and rawget(_G, template)
     if name then publish(name, fs) end
     return fs
 end
@@ -1053,11 +1056,11 @@ function Methods.SetFontObject(fs, obj) fs._fontObject = obj end
 -- measured for CreateFontString: its Name inherits="SystemFont_Shadow_Med2"
 -- (Blizzard_CovenantSanctumUpgrades.xml:380) and the code compares
 -- self.Name:GetFontObject() with that global (.lua:621, wow-ui-source forever
--- 71542). nil for a template that isn't a global here, and after SetFont
--- (what the client returns then isn't measured).
+-- 71542). nil for a template that wasn't a global when the string was made,
+-- and after SetFont (what the client returns then isn't measured).
 function Methods.GetFontObject(fs)
-    if fs._fontObject ~= nil or fs._font ~= nil or not fs._fontTemplate then return fs._fontObject end
-    return rawget(_G, fs._fontTemplate)
+    if fs._fontObject ~= nil or fs._font ~= nil then return fs._fontObject end
+    return fs._templateFontObject
 end
 -- A SimpleHTML colours per text type ("P", "H1", ...), its first argument.
 function Methods.SetTextColor(fs, ...)

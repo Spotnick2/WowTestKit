@@ -26,7 +26,8 @@ the counts match.
   `GetFont` and `SetFont`, its file and height read in Blizzard's XML. Before, they were undefined:
   an `allowNil` entry made them `nil`, and an `eq` between `GetFontObject()` and one of them passed
   whichever font was set. `GetFontObject()` on a font string made from a template now returns the
-  template's font object until `SetFontObject` or `SetFont` (read in Blizzard's source for XML font
+  template's font object, the one its global held when the string was made, until `SetFontObject`
+  or `SetFont` (read in Blizzard's source for XML font
   strings, not measured for `CreateFontString`). `SetFontObject("GameFontNormal")` still reads back
   as the string. A stub's own global of the same name still wins.
   **Silently, a check that a font exists now takes the client's branch.** The run against the kit
