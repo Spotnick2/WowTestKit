@@ -1046,7 +1046,19 @@ function Methods.GetFont(fs)
     return f[1], f[2], f[3]
 end
 function Methods.SetFontObject(fs, obj) fs._fontObject = obj end
-function Methods.GetFontObject(fs) return fs._fontObject end
+-- The object SetFontObject was given, as given (a font's name stays a
+-- string; what the client returns for one isn't measured). Until one is set,
+-- a font string made from a template has the template's font object
+-- (WowTestKit #152). Read in Blizzard's source for an XML font string, not
+-- measured for CreateFontString: its Name inherits="SystemFont_Shadow_Med2"
+-- (Blizzard_CovenantSanctumUpgrades.xml:380) and the code compares
+-- self.Name:GetFontObject() with that global (.lua:621, wow-ui-source forever
+-- 71542). nil for a template that isn't a global here, and after SetFont
+-- (what the client returns then isn't measured).
+function Methods.GetFontObject(fs)
+    if fs._fontObject ~= nil or fs._font ~= nil or not fs._fontTemplate then return fs._fontObject end
+    return rawget(_G, fs._fontTemplate)
+end
 -- A SimpleHTML colours per text type ("P", "H1", ...), its first argument.
 function Methods.SetTextColor(fs, ...)
     if fs._type == "SimpleHTML" then
@@ -1232,6 +1244,43 @@ function Methods.HasFocus(e) return WoW.focus == e end
 
 UIParent = newWidget("Frame", nil, "UIParent")
 UIParent._level = 0
+
+-- FrameXML's font objects (WowTestKit #152): each its own global, so a test
+-- can tell SetFontObject(GameFontHighlightSmall) from GameFontHighlight. The
+-- common ones and those the addons name; the rest stay undefined (strict). A
+-- stub's own global of the same name, set after the kit loads, wins.
+-- Each is { file, height, flags }, the roman member of the font family it
+-- inherits, read in Blizzard_Fonts_Shared (Shared/ and Mainline/, wow-ui-source
+-- forever 71542; tests/test_font_objects.lua checks them against the clone).
+-- XML's outline="NORMAL" is given as the flag "OUTLINE" (not measured).
+-- A font object has GetName, GetFont and SetFont only, and isn't a widget:
+-- the dump's widget walk has no Font type, so its calls aren't recorded and
+-- Kit.checkMethods doesn't see them. Any other method reads nil, so a call to
+-- it fails where it's made. WoW.reset() doesn't undo an addon's SetFont on
+-- one; a fresh client has new ones.
+local FRIZQT, ARIALN = "Fonts\\FRIZQT__.TTF", "Fonts\\ARIALN.TTF"
+Kit.CORE_FONTS = {
+    GameFontNormal = { FRIZQT, 12, "" }, GameFontNormalSmall = { FRIZQT, 10, "" },
+    GameFontNormalLarge = { FRIZQT, 16, "" }, GameFontNormalLeft = { FRIZQT, 12, "" },
+    GameFontNormalMed1 = { FRIZQT, 13, "" }, GameFontNormalMed2 = { FRIZQT, 14, "" },
+    GameFontNormalOutline = { FRIZQT, 12, "OUTLINE" },
+    GameFontHighlight = { FRIZQT, 12, "" }, GameFontHighlightSmall = { FRIZQT, 10, "" },
+    GameFontHighlightLarge = { FRIZQT, 16, "" },
+    GameFontDisable = { FRIZQT, 12, "" }, GameFontDisableSmall = { FRIZQT, 10, "" },
+    GameFontRed = { FRIZQT, 12, "" }, GameFontRedSmall = { FRIZQT, 10, "" },
+    GameFontGreen = { FRIZQT, 12, "" },
+    NumberFontNormal = { ARIALN, 14, "OUTLINE" }, ChatFontNormal = { ARIALN, 14, "" },
+    GameTooltipText = { FRIZQT, 12, "" }, GameTooltipHeaderText = { FRIZQT, 14, "" },
+    MailTextFontNormal = { FRIZQT, 15, "" }, InvoiceTextFontNormal = { FRIZQT, 12, "" },
+}
+local FontObject = {}
+FontObject.__index = FontObject
+function FontObject.GetName(o) return o._name end
+function FontObject.GetFont(o) return o._font[1], o._font[2], o._font[3] end
+function FontObject.SetFont(o, file, size, flags) o._font = { file, size, flags } end
+for name, font in pairs(Kit.CORE_FONTS) do
+    rawset(_G, name, setmetatable({ _name = name, _font = font }, FontObject))
+end
 
 -- A "|" the client would misread (GlassChat #55): it reads "|x" as an escape
 -- and drops it ("off|watch|hide" showed as "offatchide", "|n" is a newline).
@@ -2458,7 +2507,7 @@ WoW.reset()
 
 -- The client globals this core defines, for the kit's own check that each is
 -- in the build's globals list. FrameXML names (not in a function list) are
--- listed apart, each with where it comes from.
+-- listed apart, each with where it comes from; its fonts are Kit.CORE_FONTS.
 Kit.CORE_GLOBALS = { "CreateFrame", "issecretvalue", "print", "GetTime", "time", "GetLocale", "InCombatLockdown",
                      "strmatch", "hooksecurefunc", "C_Timer", "pcall", "xpcall", "GetCursorPosition",
                      "SecureHandlerSetFrameRef", "SecureHandlerExecute", "SecureHandlerWrapScript",
