@@ -20,6 +20,27 @@ message, where they affect a consumer. Some also change what a test exercises wi
 and their entry says so (#128's feature checks): read those against your stub and tests even when
 the counts match.
 
+- **FrameXML's font objects are defined (#152).** `Kit.CORE_FONTS` lists them: the common
+  `GameFont*`, `NumberFontNormal`, `ChatFontNormal`, `GameTooltipText`, `GameTooltipHeaderText`,
+  `MailTextFontNormal` and `InvoiceTextFontNormal`. Each is its own global with `GetName`,
+  `GetFont` and `SetFont`, its file and height read in Blizzard's XML. Before, they were undefined:
+  an `allowNil` entry made them `nil`, and an `eq` between `GetFontObject()` and one of them passed
+  whichever font was set. `GetFontObject()` on a font string made from a template now returns the
+  template's font object, the one its global held when the string was made, until `SetFontObject`
+  or `SetFont` (read in Blizzard's source for XML font
+  strings, not measured for `CreateFontString`). `SetFontObject("GameFontNormal")` still reads back
+  as the string. A stub's own global of the same name still wins.
+  **Silently, a check that a font exists now takes the client's branch.** The run against the kit
+  changed no result, and two counts:
+  - **GlassGear**: `UI/Window.lua`'s `rawget(_G, ...)` finds its font, so `test_methods` also
+    checks `EditBox:SetFontObject` (one more check).
+  - **ParsePartout**: its buttons get their font objects, so `test_methods` also checks
+    `Button:SetNormalFontObject`, `SetHighlightFontObject` and `SetDisabledFontObject` (three more).
+  - **AltStable**: the stand-in fonts in `tests/test_sheetui.lua`'s faction-header block go, and so
+    do the fonts in the stub's `allowNil`.
+  - A stub's own copies can go: `GameFontNormal, GameFontHighlight = {}, {}` (123, Apotheca,
+    PortalRoulette) and GlassMail's three `newWidget("Font")`. GlassHouse keeps its
+    `-- WowTestKit #146:` block, which also has `CreateFont` and the tooltip's lines.
 - **Every test file must end with its result (#109).** The runners pass a file only if it exits 0
   and its last non-blank line is `<name>: N passed, 0 failed`, `<name>: SKIPPED (why)` or
   `SKIPPED: why` (blank lines after it don't count). A file with its own reporter gets "missing
