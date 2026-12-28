@@ -210,6 +210,20 @@ WoW.refused = function() asked = asked + 1; return false end
 h:Show()
 eq(asked, 2, "Show and the SetPoint it caught, once each")
 WoW.Methods.SetPoint, WoW.Methods.Show = corePoint, coreShow
+-- A coroutine it resumes has answers of its own, and leaves the method's.
+local function inCoroutine(fn) return assert(coroutine.resume(coroutine.create(fn))) end
+WoW.Methods.Show = function(w) inCoroutine(function() w:SetPoint("LEFT") end); coreShow(w) end
+asked = 0
+h:Show()
+eq(asked, 2, "Show and the SetPoint in its coroutine, once each")
+WoW.Methods.Show = function(w) inCoroutine(function() coreShow(w) end) end
+asked = 0
+h:Show()
+eq(asked, 2, "a direct call in another coroutine asks for itself")
+WoW.Methods.Show = coreShow
+asked = 0
+inCoroutine(function() h:SetShown(true) end)
+eq(asked, 1, "SetShown inside a coroutine asks once")
 -- Nor does a call its own script makes.
 h:Hide()
 h:SetScript("OnShow", function(self) WoW.Methods.Show(self) end)

@@ -330,9 +330,13 @@ WoW.onMethodCall = {}
 -- Methods.Show(w) asks for itself (methodRefused). Each call that asked has its
 -- own answer, a table in its local named "answer", good for one use while that
 -- very call is running: one that raised is off the stack, so its answer is
--- dropped, and the outer call's is the current one again.
+-- dropped, and the outer call's is the current one again. Each coroutine has
+-- its own chain, as it has its own stack.
 local getinfo, getlocal = debug.getinfo, debug.getlocal
-local asked   -- the innermost answer; answer.outer is the enclosing call's
+local thread = coroutine.running   -- nil on the main one
+local MAIN = {}
+-- The innermost answer by coroutine; answer.outer is the enclosing call's.
+local asked = setmetatable({}, { __mode = "k" })
 local function running(answer)
     local level = 3
     local info = getinfo(level, "f")
@@ -352,8 +356,11 @@ local function running(answer)
     return false
 end
 local function currentAnswer()
-    while asked and not running(asked) do asked = asked.outer end
-    return asked
+    local co = thread() or MAIN
+    local answer = asked[co]
+    while answer and not running(answer) do answer = answer.outer end
+    asked[co] = answer
+    return answer
 end
 local function methodRefused(w, k)
     local current = currentAnswer()
@@ -364,7 +371,7 @@ local function methodRefused(w, k)
     return WoW.refused(w, k)
 end
 local function restoreAsked(a, ...)
-    asked = a
+    asked[thread() or MAIN] = a
     return ...
 end
 -- A method: records "Type:Method" for the widget it's called on, logs the
@@ -380,7 +387,7 @@ local function method(k)
         local impl = Methods[k]
         if impl and WoW.PROTECTED[k] then
             local answer = { widget = self, method = k, by = dispatch, outer = currentAnswer() }
-            asked = answer
+            asked[thread() or MAIN] = answer
             return restoreAsked(answer.outer, impl(self, ...))
         end
         if impl then return impl(self, ...) end
@@ -643,9 +650,9 @@ local function setShownMethod(w, v)
     if methodRefused(w, "SetShown") then return end
     local k = v and "Show" or "Hide"
     local answer = { widget = w, method = k, by = setShownMethod, outer = currentAnswer() }
-    asked = answer
+    asked[thread() or MAIN] = answer
     Methods[k](w)
-    asked = answer.outer
+    asked[thread() or MAIN] = answer.outer
 end
 Methods.SetShown = setShownMethod
 function Methods.IsShown(w) return w._shown end
