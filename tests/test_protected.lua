@@ -146,7 +146,8 @@ check(h:IsShown(), "and Show")
 -- Asked once per call, through the widget or straight from Methods.
 local asked = 0
 WoW.refused = function() asked = asked + 1; return false end
-for _, call in ipairs({ { "SetPoint", "LEFT" }, { "ClearAllPoints" }, { "SetAllPoints" }, { "SetAttribute", "k", 2 }, { "Hide" }, { "Show" } }) do
+for _, call in ipairs({ { "SetPoint", "LEFT" }, { "ClearAllPoints" }, { "SetAllPoints" }, { "SetAttribute", "k", 2 }, { "Hide" }, { "Show" },
+        { "SetShown", false }, { "SetShown", true } }) do
     asked = 0
     h[call[1]](h, call[2], call[3])
     eq(asked, 1, call[1] .. " through the widget asks once")
@@ -168,6 +169,26 @@ h:Show()
 WoW.Methods.Show = coreShow
 WoW.Methods.Show(h)
 eq(asked, 2, "a later direct call still asks")
+-- Nor one that raises.
+WoW.Methods.Show = function() error("stub", 0) end
+local ok, err = pcall(h.Show, h)
+WoW.Methods.Show = coreShow
+check(not ok and err == "stub", "a stub's method raises its own error")
+h:Hide()
+WoW.refused = function() return true end
+WoW.Methods.Show(h)
+check(not h:IsShown(), "and a later direct call is refused")
+local allowed = 1
+WoW.refused = function() allowed = allowed - 1; return allowed < 0 end
+h:SetShown(true)
+check(h:IsShown(), "a one-shot allowance covers a SetShown")
+WoW.refused = function() asked = asked + 1; return false end
+-- A stub's method that calls another first: each is asked about once.
+WoW.Methods.Show = function(w) w:SetWidth(5); w:SetPoint("LEFT"); coreShow(w) end
+asked = 0
+h:Show()
+eq(asked, 3, "Show, SetWidth and SetPoint, once each")
+WoW.Methods.Show = coreShow
 -- Nor does a call its own script makes.
 h:Hide()
 h:SetScript("OnShow", function(self) WoW.Methods.Show(self) end)

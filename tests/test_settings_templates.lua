@@ -157,6 +157,12 @@ for response, open in pairs({ [1] = true, [2] = true, [3] = false, [4] = false }
     eq(dd:IsMenuOpen(), open, "MenuResponse " .. response .. (open and " keeps it open" or " closes it"))
     dd:CloseMenu()
 end
+for response, open in pairs({ [3] = true, [4] = false }) do
+    dd:SetupMenu(function(_, root) root:CreateButton("sub"):CreateButton("go", function() return response end) end)
+    WoW.pick(dd, "go")
+    eq(dd:IsMenuOpen(), open, "from a submenu, MenuResponse " .. response .. (open and " leaves the dropdown open" or " closes it all"))
+    dd:CloseMenu()
+end
 local events = #order
 dd:SetupMenu(function() end)
 dd:OpenMenu()

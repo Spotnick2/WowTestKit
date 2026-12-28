@@ -61,6 +61,11 @@ local loose = CreateFrame("GameTooltip", nil, UIParent, "SharedNoHeaderTooltipTe
 loose:AddLine("x")
 check(loose.TextLeft1:GetText() == "x" and loose.TextLeft1:GetFontObject() == GameTooltipText,
     "the template's strings need no name, and SharedNoHeaderTooltipTemplate's first is plain text")
+local art = CreateFrame("GameTooltip", nil, UIParent, "SharedTooltipArtTemplate")
+check(art.TextLeft1:GetFontObject() == GameTooltipText and art.TextRight1:GetFontObject() == GameTooltipText,
+    "the art template alone leaves line 1 in the text's font")
+eq(CreateFrame("GameTooltip", nil, UIParent, "SharedTooltipTemplate").TextLeft1:GetFontObject(), GameTooltipHeaderText,
+    "SharedTooltipTemplate gives it the header's")
 local theirs = {}
 rawset(_G, "KitTip2TextLeft1", theirs)
 local tt2 = CreateFrame("GameTooltip", "KitTip2", UIParent)

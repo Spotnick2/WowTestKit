@@ -325,39 +325,58 @@ end
 -- starts with an empty one, which the consumer's stub fills again.
 WoW.onMethodCall = {}
 
--- A method: records "Type:Method" for the widget it's called on, logs the
--- call, runs the WoW.onMethodCall hooks, refuses a protected one in combat,
--- then runs the implementation (nil without one).
 -- The refusal the dispatch has already asked about: the core's method then
 -- doesn't ask again, so WoW.refused runs once per call (#140). A direct
--- Methods.Show(w) asks for itself (methodRefused).
-local askedWidget, askedMethod
+-- Methods.Show(w) asks for itself (methodRefused). The answer holds for one
+-- use, while the call that asked (asked.by, whose first argument is the widget)
+-- is still running: one that raised is off the stack, so its answer is void.
+local getinfo, getlocal = debug.getinfo, debug.getlocal
+local asked
+local function running(fn, w)
+    local level = 3
+    local info = getinfo(level, "f")
+    while info do
+        if info.func == fn then
+            local _, first = getlocal(level, 1)
+            if first == w then return true end
+        end
+        level = level + 1
+        info = getinfo(level, "f")
+    end
+    return false
+end
 local function methodRefused(w, k)
-    if askedWidget == w and askedMethod == k then
-        askedWidget, askedMethod = nil, nil
-        return false
+    local a = asked
+    if a and a.widget == w and a.method == k then
+        asked = nil
+        if running(a.by, w) then return false end
     end
     return WoW.refused(w, k)
 end
-local function restoreAsked(w, k, ...)
-    askedWidget, askedMethod = w, k
+local function restoreAsked(a, ...)
+    asked = a
     return ...
 end
+-- A method: records "Type:Method" for the widget it's called on, logs the
+-- call, runs the WoW.onMethodCall hooks, refuses a protected one in combat,
+-- then runs the implementation (nil without one).
 local function method(k)
-    return function(self, ...)
+    local dispatch
+    function dispatch(self, ...)
         record(self, k)
         log(self, k, ...)
         for _, fn in ipairs(WoW.onMethodCall) do fn(self, k, ...) end
         if WoW.PROTECTED[k] and WoW.refused(self, k) then return nil end
         local impl = Methods[k]
         if impl and WoW.PROTECTED[k] then
-            local w, m = askedWidget, askedMethod
-            askedWidget, askedMethod = self, k
-            return restoreAsked(w, m, impl(self, ...))
+            local outer = asked
+            asked = { widget = self, method = k, by = dispatch }
+            return restoreAsked(outer, impl(self, ...))
         end
         if impl then return impl(self, ...) end
         return nil
     end
+    return dispatch
 end
 
 -- One method table per widget type, the __index of that type's metatable,
@@ -609,7 +628,15 @@ function Methods.Hide(w)
     WoW.setShown(w, false)
     if was and w._type == "GameTooltip" then tooltipCleared(w) end
 end
-function Methods.SetShown(w, v) if v then Methods.Show(w) else Methods.Hide(w) end end
+-- Asked once, as SetShown; the Show or Hide it runs (a stub's own too) isn't.
+local function setShownMethod(w, v)
+    if methodRefused(w, "SetShown") then return end
+    local outer, k = asked, v and "Show" or "Hide"
+    asked = { widget = w, method = k, by = setShownMethod }
+    Methods[k](w)
+    asked = outer
+end
+Methods.SetShown = setShownMethod
 function Methods.IsShown(w) return w._shown end
 function Methods.IsVisible(w) return visible(w) end
 -- One anchor per point (WowTestKit #92): SetPoint on a point the frame
@@ -1288,7 +1315,8 @@ end
 -- wow-ui-source forever 71619): line 1 in GameTooltipHeaderText, the others in
 -- GameTooltipText. A tooltip made with GameTooltipTemplate (or the shared ones
 -- it inherits) has lines 1 and 2 from the start, both sides, hidden, and as
--- tt.TextLeft1, tt.TextRight1... Any other string is made when its line is
+-- tt.TextLeft1, tt.TextRight1... (line 1 of SharedTooltipArtTemplate alone is in
+-- GameTooltipText: the header's font is set by SharedTooltipTemplate's OnLoad). Any other string is made when its line is
 -- first used, then kept and reused with whatever
 -- font it was given: whether the client's AddLine resets a font is unmeasured,
 -- and keeping it is the worse case for an addon. A cleared line's string is
@@ -2125,10 +2153,12 @@ local function tooltipLines(noHeader)
         end
     end
 end
-for _, t in ipairs({ "GameTooltipTemplate", "SharedTooltipTemplate", "SharedTooltipArtTemplate" }) do
+for _, t in ipairs({ "GameTooltipTemplate", "SharedTooltipTemplate" }) do
     WoW.templates[t] = tooltipLines(false)
 end
-WoW.templates.SharedNoHeaderTooltipTemplate = tooltipLines(true)
+for _, t in ipairs({ "SharedTooltipArtTemplate", "SharedNoHeaderTooltipTemplate" }) do
+    WoW.templates[t] = tooltipLines(true)
+end
 
 -- The two templates of the Settings widgets (WowTestKit #155), from the
 -- client's source (wow-ui-source forever, 71619). Their mixins' methods are set
@@ -2463,7 +2493,8 @@ function WoW.choices(dd)
     return texts, selected
 end
 -- A response of nil or CloseAll closes the menu, unless the element is a
--- submenu (Menu.lua:2339); MenuResponse.Close closes it too. The menu manager
+-- submenu (Menu.lua:2339). MenuResponse.Close closes the menu that holds the
+-- element (:2351), so from a submenu dd's own stays open. The menu manager
 -- closes it, not dd:CloseMenu(), so the response's update is the only one.
 function WoW.pick(dd, text)
     dd:OpenMenu()
@@ -2471,8 +2502,10 @@ function WoW.pick(dd, text)
     for _, e in ipairs(menuElements(dd.menu.description, true)) do
         if e.text == text and e.responder and e:CanSelect() then
             local _, response = e:Pick(INPUT_MOUSE_BUTTON, "LeftButton", dd.menu)
+            local inRoot = false
+            for _, top in dd.menu.description:EnumerateElementDescriptions() do inRoot = inRoot or top == e end
             local closesAll = response == nil or response == RESPONSE_CLOSE_ALL
-            if response == RESPONSE_CLOSE or (closesAll and not e:HasElements()) then menuClosed(dd) end
+            if (response == RESPONSE_CLOSE and inRoot) or (closesAll and not e:HasElements()) then menuClosed(dd) end
             dd:OnMenuResponse()
             return true
         end
