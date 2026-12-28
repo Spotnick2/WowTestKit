@@ -122,4 +122,19 @@ WoW.now, WoW.epoch = 0, 3000
 for _ = 1, 10 do WoW.tick(0.1) end
 eq(time(), 3001, "ten 0.1 s ticks are a second, past the float drift")
 
+-- date() and GetServerTime() read the same clock (#142, #149).
+WoW.epoch = 1790000000
+eq(GetServerTime(), 1790000000, "GetServerTime is time()'s clock")
+eq(date("!%Y-%m-%d %H:%M:%S"), "2026-09-21 14:13:20", "date reads it too")
+WoW.advance(3600)
+eq(GetServerTime(), 1790003600, "both move with it")
+eq(date("!%H:%M"), "15:13", "an hour later")
+eq(date("!%Y", 0), "1970", "a time given is the one used")
+eq(date("*t", 1790000000).sec, 20, "a table format works")
+eq(date("%c"), os.date("%c", 1790003600), "local time without the !")
+local kitTime = time
+time = function() return 86400 end
+check(GetServerTime() == 86400 and date("!%d") == "02", "a stub's own time() moves both")
+time = kitTime
+
 done("test_clock")

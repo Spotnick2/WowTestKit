@@ -131,6 +131,17 @@ WoW.KNOWN_EVENTS = Kit.data("events")
 
 WoW.onReset = {}
 local dropClockFraction   -- the calendar clock's carry (#103, below)
+-- The client's error handler (WowTestKit #158): geterrorhandler() returns the
+-- function in place, seterrorhandler(fn) replaces it. The default one keeps
+-- each error in WoW.errors, as given, and returns, so code that isolates a
+-- call (xpcall(f, geterrorhandler())) goes on and a test reads what was
+-- reported. Nothing fails on an error there: a test checks #WoW.errors.
+-- WoW.reset empties the list and puts the default handler back, but keeps an
+-- addon's own with keepFrames, as it does its frames.
+local function recordError(err) WoW.errors[#WoW.errors + 1] = err end
+local errorHandler = recordError
+function geterrorhandler() return errorHandler end
+function seterrorhandler(fn) errorHandler = fn end
 -- WoW.reset({ keepFrames = true }) resets the client's state only
 -- (WowTestKit #80), for a test file that loads the addon once and resets
 -- between sections: the frames made so far are kept (WoW.frames, so events
@@ -171,10 +182,14 @@ function WoW.reset(opts)
     WoW.locale = nil            -- GetLocale() reads "enUS" until a test sets one
     WoW.timers = {}
     WoW.blocked = {}
+    WoW.secureCode = false      -- Blizzard's own code is running (WowTestKit #140)
+    WoW.errors = {}             -- what the default error handler got (WowTestKit #158)
+    if not keepFrames then errorHandler = recordError end
     WoW.forbidden = {}          -- refused registrations (WowTestKit #79)
     WoW.secretBlocked, WoW.secretBlockedFirst = 0, nil
     WoW.secureActions = {}      -- what secure buttons did (WowTestKit #20)
-    WoW.overrideBindings = {}   -- [key] = { owner, name, button, priority }
+    WoW.overrideBindings = {}   -- [key] = { owner, name, button, priority } or { owner, command, priority }
+    WoW.commands = {}           -- the commands WoW.pressKey ran (WowTestKit #157)
     WoW.useKeyDown = true       -- the ActionButtonUseKeyDown CVar, the client's default
     WoW.focus = nil             -- the edit box with the keyboard focus (WowTestKit #89)
     WoW.useKeyHeldSpell = false -- the ActionButtonUseKeyHeldSpell CVar (press-and-hold casting, #88)
@@ -194,8 +209,15 @@ end
 local Methods = {}   -- implementations by method name, looked up at call time
 WoW.Methods = Methods
 
+-- A call is recorded on the widget's type. On an XML intrinsic, a method its
+-- base type lacks is recorded on the intrinsic's name (WowTestKit #141:
+-- "AuraContainer:SetUnit"), so allowing it there doesn't allow it on every
+-- Frame. Kit.checkMethods still takes a pair allowed on the base type.
+local hasMethod
 local function record(w, name)
-    WoW.methodsCalled[w._type .. ":" .. name] = true
+    local wtype = w._type
+    if w._intrinsic and not hasMethod(wtype, name) then wtype = w._intrinsic end
+    WoW.methodsCalled[wtype .. ":" .. name] = true
 end
 
 -- The methods a protected frame refuses in combat (WowTestKit #12). The
@@ -242,7 +264,10 @@ Kit.ANIMATION_TYPES = { Alpha = true, Translation = true, Scale = true, Rotation
 -- MapCanvasMixin's GetMapID...), which the dump's widget walk can't see:
 -- Kit.allowMethods({ ["Frame:SetBackdrop"] = "BackdropTemplateMixin (Backdrop.lua)" })
 -- before the addon loads. Each needs its reason. They read as methods, and
--- Kit.checkMethods accepts them. Kept across Kit.freshClient().
+-- Kit.checkMethods accepts them. Kept across Kit.freshClient(). The type may
+-- be an XML intrinsic's name (WoW.INTRINSIC, below): "AuraContainer:SetUnit"
+-- reads as a method on a CreateFrame("AuraContainer") only, not on a plain
+-- Frame (WowTestKit #141).
 Kit.allowedMethods = Kit.allowedMethods or {}
 function Kit.allowMethods(map)
     for pair, why in pairs(map) do
@@ -260,7 +285,7 @@ end
 -- that feature detection (`if type(f.GetModel) == "function"`) behaves as
 -- on the client (WowTestKit #22).
 local buildTypes
-local function hasMethod(wtype, k)
+function hasMethod(wtype, k)
     local known = Kit.data("widgetMethods")
     if not buildTypes then
         buildTypes = {}
@@ -352,6 +377,15 @@ local function widgetMT(wtype)
     end
     return widgetMTs[wtype]
 end
+-- The methods allowed on an intrinsic's name (#141) that its base type lacks,
+-- set on the widget itself, as Blizzard's mixin does. The metatable stays the
+-- base type's, one table per type, so a hook on it reaches every widget.
+local function addIntrinsicMethods(w, name, base)
+    for pair in pairs(Kit.allowedMethods) do
+        local k = pair:match("^" .. name .. ":(.+)$")
+        if k and not hasMethod(base, k) then rawset(w, k, method(k)) end
+    end
+end
 
 -- Whether w is visible: shown, and every ancestor shown.
 local function visible(w)
@@ -414,9 +448,10 @@ WoW.templates = {}
 -- intrinsic="true" is a widget of its base element's type with a mixin, not
 -- a widget type of its own (the build's lists have none of these). CreateFrame
 -- makes one as its base type (w._type), keeps the name asked for in
--- w._intrinsic, and the calls are recorded on the base type, so the mixin's
--- methods are Kit.allowMethods entries on it ("Button:SetupMenu"), like any
--- other mixin's. GetObjectType returns the base type here; what the client's
+-- w._intrinsic, and records the base type's methods on the base type. The
+-- mixin's own are Kit.allowMethods entries on the intrinsic's name
+-- ("DropdownButton:SetupMenu", #141), or on the base type ("Button:SetupMenu"),
+-- which allows them on every Button. GetObjectType returns the base type here; what the client's
 -- returns for an intrinsic is unmeasured. The intrinsic's own XML (its mixin,
 -- enableMouse, scripts) isn't applied: a template given to CreateFrame is.
 -- Every intrinsic in wow-ui-source forever 70959 (Interface/AddOns/...):
@@ -441,7 +476,10 @@ WoW.INTRINSIC = {
 function CreateFrame(ftype, name, parent, template)
     local base = WoW.INTRINSIC[ftype]
     local w = newWidget(base or ftype, parent, name)
-    w._intrinsic = base and ftype or nil
+    if base then
+        w._intrinsic = ftype
+        addIntrinsicMethods(w, ftype, base)
+    end
     w._template = template
     w._frame = true   -- a frame, not a region (SetParent moves it between children)
     if w._type == "StatusBar" then w._min, w._max, w._value = 0, 1, 0 end
@@ -481,14 +519,27 @@ function Methods.IsProtected(w) return isProtected(w), w._protected == true end
 -- A protected frame refuses the WoW.PROTECTED methods in combat, as the
 -- client does: nothing happens and the call is recorded in WoW.blocked. The
 -- dispatch above checks it; the methods below also call it, for a direct
--- Methods.Show(w) from a stub.
-local function refused(w, what)
-    if WoW.combat and isProtected(w) then
+-- Methods.Show(w) from a stub. Every check goes through WoW.refused, looked up
+-- at the call, so a stub that replaces it decides for all of them (#140).
+-- WoW.apiRefused(record) is the same for a global function the client
+-- protects (the state drivers, SecureHandler*, the override bindings).
+-- WoW.secureCode = true says that Blizzard's own code is running (a test that
+-- loads SecureGroupHeaders.lua): nothing is refused then. A test sets it
+-- around the call and clears it after; WoW.reset clears it too. Not modelled:
+-- an addon's script that this code runs is insecure on the client, and is let
+-- through here unless the stub clears the flag around it.
+function WoW.refused(w, what)
+    if WoW.combat and not WoW.secureCode and isProtected(w) then
         table.insert(WoW.blocked, (w._name or w._type) .. ":" .. what)
         return true
     end
 end
-WoW.refused = refused
+function WoW.apiRefused(what)
+    if WoW.combat and not WoW.secureCode then
+        table.insert(WoW.blocked, what)
+        return true
+    end
+end
 
 -- Visibility follows the parent's (WowTestKit #21). OnShow / OnHide fire on
 -- the frame and on each descendant whose visibility changed, children
@@ -527,13 +578,16 @@ function WoW.setShown(w, shown)
     w._shown = shown and true or false
     settle(w)
 end
+local tooltipCleared   -- OnTooltipCleared (#146, below)
 function Methods.Show(w)
-    if refused(w, "Show") then return end
+    if WoW.refused(w, "Show") then return end
     WoW.setShown(w, true)
 end
 function Methods.Hide(w)
-    if refused(w, "Hide") then return end
+    if WoW.refused(w, "Hide") then return end
+    local was = w._shown
     WoW.setShown(w, false)
+    if was and w._type == "GameTooltip" then tooltipCleared(w) end
 end
 function Methods.SetShown(w, v) if v then Methods.Show(w) else Methods.Hide(w) end end
 function Methods.IsShown(w) return w._shown end
@@ -558,13 +612,13 @@ local function anchor(w, point, ...)
     table.insert(w._points, { point, ... })
 end
 function Methods.SetPoint(w, ...)
-    if refused(w, "SetPoint") then return end
+    if WoW.refused(w, "SetPoint") then return end
     anchor(w, ...)
 end
 -- Removes that point's anchor; one the frame doesn't have is ignored.
 function Methods.ClearPoint(w, point) dropPoint(w, point) end
 function Methods.ClearAllPoints(w)
-    if refused(w, "ClearAllPoints") then return end
+    if WoW.refused(w, "ClearAllPoints") then return end
     w._points = {}
 end
 function Methods.GetPoint(w, i)
@@ -574,7 +628,7 @@ end
 -- The anchors GetPoint reads (WowTestKit #89).
 function Methods.GetNumPoints(w) return #w._points end
 function Methods.SetAllPoints(w, rel)
-    if refused(w, "SetAllPoints") then return end   -- a re-anchor, like SetPoint
+    if WoW.refused(w, "SetAllPoints") then return end   -- a re-anchor, like SetPoint
     anchor(w, "ALL", rel)
 end
 function Methods.SetSize(w, x, y) w._width, w._height = x, y end
@@ -792,7 +846,7 @@ end
 -- Attributes: recorded; refused (and recorded in WoW.blocked) on a protected
 -- frame in combat, as the client does.
 function Methods.SetAttribute(w, k, v)
-    if refused(w, "SetAttribute") then return end
+    if WoW.refused(w, "SetAttribute") then return end
     w._attrs = w._attrs or {}
     w._attrs[k] = v
 end
@@ -905,7 +959,17 @@ function Methods.GetTexture(t) return t._file end
 function Methods.SetAtlas(t, name) t._atlas, t._file, t._color = name, nil, nil end
 function Methods.SetColorTexture(t, r, g, b, a) t._color = { r, g, b, a }; t._file, t._atlas = nil, nil end
 function Methods.SetBlendMode(t, mode) t._blend = mode end
-function Methods.SetVertexColor(t, r, g, b, a) t._vertex = { r, g, b, a } end
+-- An alpha given to SetVertexColor is the region's own alpha: GetAlpha reads
+-- it, though SetAlpha wasn't called and a hook on SetAlpha sees nothing. Without
+-- one the alpha stays (WowTestKit #153; measured on a texture, Glass UI's
+-- SkinProbe, 71542, and 70450). The API documentation gives SetVertexColor the
+-- Alpha aspect for every region, so a font string's does the same here. A
+-- gradient's alpha is its colours' (above), so it's left alone. The reverse,
+-- GetVertexColor's alpha after a SetAlpha, isn't measured: it keeps its own.
+function Methods.SetVertexColor(t, r, g, b, a)
+    t._vertex = { r, g, b, a }
+    if a ~= nil and not t._gradient then t._alpha = a end
+end
 -- The colour SetVertexColor set (WowTestKit #97): four numbers, never nil
 -- (SimpleRegionAPIDocumentation.lua, forever 70959). Unset, it reads white,
 -- and an alpha left out of SetVertexColor (it's nilable there) reads 1:
@@ -948,7 +1012,7 @@ end
 -- tail-calls this, and Lua 5.1 leaves a tail-call frame at level 2.
 function Methods.SetText(fs, text)
     -- A GameTooltip's text is its first line, the others cleared (its lines, below).
-    if fs._type == "GameTooltip" then fs._lines, fs._linesRight = { text }, {}; return end
+    if fs._type == "GameTooltip" then WoW.setTooltipText(fs, text); return end
     if fs._type == "FontString" and fs._font == nil and fs._fontObject == nil and fs._fontTemplate == nil then
         error("FontString:SetText(): Font not set", 3)
     end
@@ -1136,14 +1200,22 @@ function Methods.SetValue(b, v)
     b._value = v
     if b._type == "Slider" and v ~= old and b._scripts.OnValueChanged then b._scripts.OnValueChanged(b, v, false) end
 end
+-- A slider's step (WowTestKit #155), 0 until set (unmeasured). SetValue doesn't
+-- round to it, nor clamp to the range.
+function Methods.SetValueStep(b, step) b._valueStep = step end
+function Methods.GetValueStep(b) return b._valueStep or 0 end
 -- The bar's colour is its fill texture's vertex colour, and setting it
 -- replaces a gradient painted on the fill (measured on 70450, LibGlass#64:
 -- GetVertexColor reads the new colour, the gradient's stripes are gone). With
 -- SetAlpha ignored on a gradient (above), this decides a repainted bar's
--- opacity.
+-- opacity. Its alpha is then the fill's own, as SetVertexColor's (#153): the
+-- API documentation gives both the Alpha aspect.
 function Methods.SetStatusBarColor(b, r, g, bl, a)
     b._color = { r, g, bl, a }
-    if b._fill then b._fill._gradient, b._fill._vertex = nil, { r, g, bl, a } end
+    if b._fill then
+        b._fill._gradient = nil
+        Methods.SetVertexColor(b._fill, r, g, bl, a)
+    end
 end
 function Methods.SetStatusBarTexture(b, file)
     b._fill = b._fill or newWidget("Texture", b)
@@ -1182,25 +1254,97 @@ end
 -- re-owning a tooltip starts it again; ClearLines clears them. Neither
 -- shows or hides the tooltip. The setters from TooltipDataHandlerMixin
 -- (SetItemByID...) are Lua and the consumer's (Kit.allowMethods).
-local function tooltipLines(tt)
+--
+-- SetOwner also drops the tooltip's points, unless the anchor is
+-- ANCHOR_PRESERVE (WowTestKit #145). Seen in game with ANCHOR_NONE
+-- (GlassHouse#28, 71309: a tooltip anchored, then given its owner, never
+-- showed), and Blizzard's code anchors after SetOwner. The points any other
+-- anchor sets aren't modelled (GetNumPoints reads 0), and whether a second
+-- SetOwner with the same owner drops them too is unmeasured: here it does.
+--
+-- The lines of a named tooltip are font strings (WowTestKit #146), globals
+-- "<name>TextLeft<n>" and, for a double line, "<name>TextRight<n>", as
+-- SharedTooltipArtTemplate names them (SharedTooltipTemplates.xml:10-46,
+-- wow-ui-source forever 71619): line 1 in GameTooltipHeaderText, the others in
+-- GameTooltipText. Each is made when its line is first used (the client's
+-- template makes the first two at once), then kept and reused with whatever
+-- font it was given: whether the client's AddLine resets a font is unmeasured,
+-- and keeping it is the worse case for an addon. A cleared line's string is
+-- hidden with no text (unmeasured). A string of that name the addon or a stub
+-- made on this tooltip is the line's; one left by a discarded tooltip of the
+-- same name is replaced; anything else is a stub's own, and is left alone.
+--
+-- OnTooltipCleared runs once on a SetOwner, a ClearLines and a Hide that hides
+-- it (measured on 71139, ParsePartout's PartoutProbe, porting guide "A picture
+-- on GameTooltip"; there SetOwner was to a new owner: the same owner again is
+-- unmeasured, and runs it here). Hide leaves the lines readable here.
+local function lineString(tt, side, n)
+    if not tt._name then return nil end
+    local key = "_text" .. side
+    local list = rawget(tt, key)
+    if not list then list = {}; rawset(tt, key, list) end
+    if not list[n] then
+        local name = tt._name .. "Text" .. side .. n
+        local there = rawget(_G, name)
+        if WoW.isWidget(there) and there._type == "FontString" and there._parent == tt then
+            list[n] = there
+            return there
+        end
+        if there ~= nil and there ~= WoW.published[name] then return nil end
+        local fs = addRegion(tt, newWidget("FontString", tt, name))
+        fs._layer, fs._shown = "ARTWORK", false
+        fs._fontObject = rawget(_G, n == 1 and "GameTooltipHeaderText" or "GameTooltipText")
+        publish(name, fs)
+        list[n] = fs
+    end
+    return list[n]
+end
+local function setLine(fs, text)
+    if not fs then return end
+    fs._text = text
+    WoW.setShown(fs, text ~= nil)
+end
+-- Hides the strings of the lines after the first n.
+local function dropLines(tt, n)
+    for _, side in ipairs({ "Left", "Right" }) do
+        for i, fs in pairs(rawget(tt, "_text" .. side) or {}) do
+            if i > n then setLine(fs, nil) end
+        end
+    end
+end
+local function addTooltipLine(tt, leftText, rightText)
     tt._lines, tt._linesRight = tt._lines or {}, tt._linesRight or {}
-    return tt._lines, tt._linesRight
+    local n = #tt._lines + 1
+    tt._lines[n], tt._linesRight[n] = leftText, rightText
+    dropLines(tt, n - 1)
+    setLine(lineString(tt, "Left", n), leftText)
+    if rightText ~= nil then setLine(lineString(tt, "Right", n), rightText) end
+end
+local function clearTooltip(tt)
+    tt._lines, tt._linesRight = {}, {}
+    dropLines(tt, 0)
+end
+function tooltipCleared(tt)
+    local fn = tt._scripts.OnTooltipCleared
+    if fn then fn(tt) end
+end
+function WoW.setTooltipText(tt, text)
+    clearTooltip(tt)
+    addTooltipLine(tt, text)
 end
 function Methods.SetOwner(tt, owner, anchor, x, y)
     tt._owner, tt._ownerAnchor = owner, { anchor, x, y }
-    tt._lines, tt._linesRight = {}, {}
+    if anchor ~= "ANCHOR_PRESERVE" then tt._points = {} end
+    clearTooltip(tt)
+    tooltipCleared(tt)
 end
 function Methods.GetOwner(tt) return tt._owner end
-function Methods.AddLine(tt, text)
-    local left = tooltipLines(tt)
-    left[#left + 1] = text
+function Methods.AddLine(tt, text) addTooltipLine(tt, text) end
+function Methods.AddDoubleLine(tt, leftText, rightText) addTooltipLine(tt, leftText, rightText) end
+function Methods.ClearLines(tt)
+    clearTooltip(tt)
+    tooltipCleared(tt)
 end
-function Methods.AddDoubleLine(tt, leftText, rightText)
-    local left, right = tooltipLines(tt)
-    left[#left + 1] = leftText
-    right[#left] = rightText
-end
-function Methods.ClearLines(tt) tt._lines, tt._linesRight = {}, {} end
 function Methods.NumLines(tt) return #(tt._lines or {}) end
 
 -- ScrollFrame (WowTestKit #89): the scroll child as set (not reparented
@@ -1284,6 +1428,16 @@ function FontObject.SetFont(o, file, size, flags) o._font = { file, size, flags 
 for name, font in pairs(Kit.CORE_FONTS) do
     rawset(_G, name, setmetatable({ _name = name, _font = font }, FontObject))
 end
+-- CreateFont(name) makes a font object of that name, a global (WowTestKit #146).
+-- It has no font until SetFont (GetFont gives nothing); a name that is already
+-- a font object gives that one back. Neither is measured.
+function CreateFont(name)
+    local there = name and rawget(_G, name)
+    if type(there) == "table" and getmetatable(there) == FontObject then return there end
+    local font = setmetatable({ _name = name, _font = {} }, FontObject)
+    if name then publish(name, font) end
+    return font
+end
 
 -- A "|" the client would misread (GlassChat #55): it reads "|x" as an escape
 -- and drops it ("off|watch|hide" showed as "offatchide", "|n" is a newline).
@@ -1346,6 +1500,15 @@ function time(t)
     if t ~= nil then return os.time(t) end
     return WoW.epoch
 end
+-- date(format, t), the client's os.date (WowTestKit #142): local time, as
+-- there ("!" first in the format for UTC), and the kit's clock when no time is
+-- given, so a test that moves the clock moves the date. A test that compares a
+-- whole date on machines in several time zones uses "!".
+function date(fmt, t) return os.date(fmt, t or time()) end
+-- GetServerTime() (WowTestKit #149; the dump: time:number): the same clock,
+-- through time(), so a stub's own time() moves both. The client's two clocks
+-- can differ by the player's clock error; a test of that replaces this one.
+function GetServerTime() return time() end
 -- The client's locale code (dump: GetLocale() -> localeName:cstring). A test
 -- sets WoW.locale ("deDE", "koKR"...); enUS until it does (WowTestKit #62).
 function GetLocale() return WoW.locale or "enUS" end
@@ -1622,12 +1785,15 @@ end
 -- test reads what the addon asked for.
 --   container: c._unit ("none" at first), c._enabled (true at first),
 --     c._refreshes (UpdateAllAuras requests, the engine's own included),
---     c._slots[key] = { filter, candidateFilters (a copy), enabled, frame }.
+--     c._slots[key] = { filter, candidateFilters (a copy), enabled, frame },
+--     c._groups[key] = { filter, candidateFilters, maxFrameCount (math.huge
+--     until given), layout (a copy, with Blizzard's defaults), sortMethod,
+--     sortDirection, enabled, frames } (#141).
 --   slot frame: f._applicationBar = { bar, options (a copy) }, f._icon.
 -- Not modelled: the forbidden-object checks and the access restrictions
 -- applied after initializeFrame, sort options' validation, the bar's
--- interpolation option and secret aspect, the display update, aura groups and
--- item enchantments.
+-- interpolation option and secret aspect, the display update and item
+-- enchantments.
 local function deepcopy(v)
     if type(v) ~= "table" then return v end
     local c = {}
@@ -1705,7 +1871,56 @@ local function checkCandidateFilters(cf)
         if cf[k] ~= nil then assert(type(cf[k]) == "boolean", k .. " must be a boolean or nil.") end
     end
 end
--- GetRequiredAuraSlot (Blizzard_CustomAuraContainer.lua:277).
+-- ValidateAuraDisplayOptions (Blizzard_CustomAuraContainer.lua:183), a slot's
+-- and a group's, but the sort options.
+local function checkDisplayOptions(options)
+    if options.templateNames ~= nil then
+        assert(type(options.templateNames) == "table", "templateNames must be a table or nil.")
+        for _, t in ipairs(options.templateNames) do
+            assert(type(t) == "string", "templateNames must contain only strings.")
+        end
+    end
+    assert(options.initializeFrame == nil or type(options.initializeFrame) == "function",
+           "initializeFrame must be a function or nil.")
+    checkCandidateFilters(options.candidateFilters)
+end
+-- The frame providers' CreateFrame (Blizzard_AuraContainerFrameProviders.lua:85):
+-- an AuraButton with CustomAuraButtonTemplate then options.templateNames,
+-- initializeFrame called with it, then hidden (ApplyVisibility with no aura,
+-- Blizzard_CustomAuraButton.lua:694).
+local function auraFrame(c, options)
+    local templates = table.concat({ "CustomAuraButtonTemplate", unpack(options.templateNames or {}) }, ", ")
+    local f = CreateFrame("AuraButton", nil, c, templates)
+    if options.initializeFrame then options.initializeFrame(f) end
+    Methods.Hide(f)
+    return f
+end
+-- ValidateMaxFrameCount (:37).
+local function checkMaxFrameCount(n)
+    assert(n == math.huge or (type(n) == "number" and n >= 0 and n == math.floor(n)),
+           "maxFrameCount must be a non-negative integer or infinity.")
+end
+-- GetInboundAuraGroupLayoutOptions (:248): a copy over the defaults
+-- (Blizzard_AuraContainerShared.lua:155), checked.
+local function groupLayout(layout)
+    assert(layout == nil or type(layout) == "table", "layout must be a table or nil.")
+    local l = { elementSpacing = 0, lineSpacing = 0, groupSpacing = 0, groupLineSpacing = 0, forceNewLine = false }
+    for k, v in pairs(inboundCopy(layout)) do l[k] = v end
+    for _, k in ipairs({ "elementSpacing", "lineSpacing", "groupSpacing", "groupLineSpacing", "layoutIndex" }) do
+        assert(l[k] == nil or type(l[k]) == "number", k .. " must be a number.")
+    end
+    for _, k in ipairs({ "elementWidth", "elementHeight" }) do
+        assert(l[k] == nil or (type(l[k]) == "number" and l[k] >= 0), k .. " must be a non-negative number.")
+    end
+    assert(type(l.forceNewLine) == "boolean", "forceNewLine must be a boolean.")
+    return l
+end
+-- GetRequiredAuraGroup and GetRequiredAuraSlot (:270, :277).
+local function requiredGroup(c, key)
+    local g = c._groups[key]
+    if g == nil then error(string.format("aura group '%s' was not found with this key.", tostring(key)), 3) end
+    return g
+end
 local function requiredSlot(c, key)
     local slot = c._slots[key]
     if slot == nil then error(string.format("aura slot '%s' was not found with this key.", tostring(key)), 3) end
@@ -1713,7 +1928,7 @@ local function requiredSlot(c, key)
 end
 WoW.templates.CustomAuraContainerTemplate = function(c)
     -- The AuraContainer intrinsic's KeyValues (Blizzard_AuraContainer.xml:7-8).
-    c._slots, c._refreshes, c._enabled, c._unit = {}, 0, true, "none"
+    c._slots, c._groups, c._refreshes, c._enabled, c._unit = {}, {}, 0, true, "none"
     -- ManagedAuraContainerSharedMixin:UpdateAllAuras (Blizzard_ManagedAuraContainer.lua:63).
     rawset(c, "UpdateAllAuras", function(self) self._refreshes = self._refreshes + 1 end)
     -- AuraContainerSharedMixin:SetUnit / SetEnabled (Blizzard_AuraContainer.lua:28, :40):
@@ -1725,29 +1940,15 @@ WoW.templates.CustomAuraContainerTemplate = function(c)
     rawset(c, "SetEnabled", function(self, enabled)
         if self._enabled ~= enabled then self._enabled = enabled; self:UpdateAllAuras() end
     end)
-    -- AddAuraSlot (Blizzard_CustomAuraContainer.lua:417) and the frame provider's
-    -- CreateFrame (Blizzard_AuraContainerFrameProviders.lua): an AuraButton with
-    -- CustomAuraButtonTemplate then options.templateNames, initializeFrame called
-    -- with it, then hidden (ApplyVisibility with no aura, Blizzard_CustomAuraButton.lua:694).
-    -- The slot starts enabled (Blizzard_AuraContainerSlots.lua:233).
+    -- AddAuraSlot (Blizzard_CustomAuraContainer.lua:417): its one frame is made at
+    -- once. The slot starts enabled (Blizzard_AuraContainerSlots.lua:233).
     rawset(c, "AddAuraSlot", function(self, key, filter, options)
         assert(type(key) == "string" and key ~= "", "slotKey must be a non-empty string.")
         checkFilterString(filter)
         if self._slots[key] ~= nil then error(string.format("aura slot '%s' already exists with this key.", key), 2) end
         options = inboundCopy(options)
-        if options.templateNames ~= nil then
-            assert(type(options.templateNames) == "table", "templateNames must be a table or nil.")
-            for _, t in ipairs(options.templateNames) do
-                assert(type(t) == "string", "templateNames must contain only strings.")
-            end
-        end
-        assert(options.initializeFrame == nil or type(options.initializeFrame) == "function",
-               "initializeFrame must be a function or nil.")
-        checkCandidateFilters(options.candidateFilters)
-        local templates = table.concat({ "CustomAuraButtonTemplate", unpack(options.templateNames or {}) }, ", ")
-        local f = CreateFrame("AuraButton", nil, self, templates)
-        if options.initializeFrame then options.initializeFrame(f) end
-        Methods.Hide(f)
+        checkDisplayOptions(options)
+        local f = auraFrame(self, options)
         self._slots[key] = { filter = filter, candidateFilters = options.candidateFilters, enabled = true, frame = f }
         self:UpdateAllAuras()
         return f
@@ -1769,6 +1970,79 @@ WoW.templates.CustomAuraContainerTemplate = function(c)
         checkCandidateFilters(cf)
         slot.candidateFilters = cf
         self:UpdateAllAuras()
+    end)
+    -- A refresh only when the filter changes (:459).
+    rawset(c, "SetAuraSlotFilterString", function(self, key, filter)
+        local slot = requiredSlot(self, key)
+        checkFilterString(filter)
+        if slot.filter ~= filter then slot.filter = filter; self:UpdateAllAuras() end
+    end)
+
+    -- Aura groups (WowTestKit #141; Blizzard_CustomAuraContainer.lua:286-415,
+    -- forever 71619). AddAuraGroup makes a first batch of 10 frames at once
+    -- (FrameCreationBatchSize), each through initializeFrame, before the group
+    -- exists: GetAuraGroupFrameCount reads 0 inside it. It returns nothing.
+    -- The client makes more batches as auras need them; no aura shows here, so
+    -- a group keeps its 10. A changed layout, maxFrameCount or sort is a new
+    -- layout there, not a refresh of the auras, and isn't counted in
+    -- c._refreshes. The sort options are kept as given, unchecked.
+    rawset(c, "AddAuraGroup", function(self, key, filter, options)
+        assert(type(key) == "string" and key ~= "", "groupKey must be a non-empty string.")
+        checkFilterString(filter)
+        if self._groups[key] ~= nil then error(string.format("aura group '%s' already exists with this key.", key), 2) end
+        options = inboundCopy(options)
+        checkDisplayOptions(options)
+        if options.maxFrameCount == nil then options.maxFrameCount = math.huge end
+        checkMaxFrameCount(options.maxFrameCount)
+        local layout = groupLayout(options.layout)
+        local frames = {}
+        for i = 1, 10 do frames[i] = auraFrame(self, options) end
+        self._groups[key] = { filter = filter, candidateFilters = options.candidateFilters,
+                              maxFrameCount = options.maxFrameCount, layout = layout,
+                              sortMethod = options.sortMethod, sortDirection = options.sortDirection,
+                              enabled = true, frames = frames }
+        self:UpdateAllAuras()
+    end)
+    -- A group that doesn't exist reads as an empty one.
+    rawset(c, "HasAuraGroup", function(self, key) return self._groups[key] ~= nil end)
+    rawset(c, "GetAuraGroupFrame", function(self, key, i)
+        local g = self._groups[key]
+        return g and g.frames[i]
+    end)
+    rawset(c, "GetAuraGroupFrameCount", function(self, key)
+        local g = self._groups[key]
+        return g and #g.frames or 0
+    end)
+    rawset(c, "IsAuraGroupEnabled", function(self, key) return requiredGroup(self, key).enabled end)
+    rawset(c, "SetAuraGroupEnabled", function(self, key, enabled)
+        assert(type(enabled) == "boolean", "enabled must be a boolean.")
+        requiredGroup(self, key).enabled = enabled
+        self:UpdateAllAuras()
+    end)
+    rawset(c, "SetAuraGroupFilterString", function(self, key, filter)
+        local g = requiredGroup(self, key)
+        checkFilterString(filter)
+        if g.filter ~= filter then g.filter = filter; self:UpdateAllAuras() end
+    end)
+    rawset(c, "SetAuraGroupCandidateFilters", function(self, key, cf)
+        local g = requiredGroup(self, key)
+        cf = inboundCopy(cf)
+        checkCandidateFilters(cf)
+        g.candidateFilters = cf
+        self:UpdateAllAuras()
+    end)
+    rawset(c, "SetAuraGroupMaxFrameCount", function(self, key, n)
+        local g = requiredGroup(self, key)
+        checkMaxFrameCount(n)
+        g.maxFrameCount = n
+    end)
+    rawset(c, "SetAuraGroupLayout", function(self, key, layout)
+        local g = requiredGroup(self, key)
+        g.layout = groupLayout(layout)
+    end)
+    rawset(c, "SetAuraGroupSortMethod", function(self, key, method, direction)
+        local g = requiredGroup(self, key)
+        g.sortMethod, g.sortDirection = method, direction
     end)
 end
 WoW.templates.CustomAuraButtonTemplate = function(f)
@@ -1816,6 +2090,352 @@ WoW.templates.ActionButtonSpellAlertTemplate = function(w)
     w.ProcStartAnim = Methods.CreateAnimationGroup(w)
 end
 
+-- The two templates of the Settings widgets (WowTestKit #155), from the
+-- client's source (wow-ui-source forever, 71619). Their mixins' methods are set
+-- on the frame, as Mixin does, so they aren't widget calls. A callback or a
+-- generator that raises fails the test here; the client reports it and goes on.
+--
+-- CallbackRegistryMixin (Blizzard_SharedXMLBase/CallbackRegistry.lua:112, :184,
+-- :225): one callback per event and owner; it gets the owner, then the extra
+-- arguments given at registration, then the event's. They run in the order
+-- registered here (the client's order isn't defined).
+local ownerIDs = 0
+local function callbackMixin(events)
+    local mixin = { Event = {} }
+    for _, e in ipairs(events) do mixin.Event[e] = e end
+    function mixin:RegisterCallback(event, func, owner, ...)
+        if type(event) ~= "string" then
+            error("CallbackRegistryMixin::RegisterCallback 'event' requires string type.", 2)
+        elseif type(func) ~= "function" then
+            error("CallbackRegistryMixin::RegisterCallback 'func' requires function type.", 2)
+        elseif type(owner) == "number" then
+            error("CallbackRegistryMixin:RegisterCallback 'owner' as number is reserved internally.", 2)
+        end
+        if owner == nil then ownerIDs = ownerIDs + 1; owner = ownerIDs end
+        self:UnregisterCallback(event, owner)
+        self._callbacks[event] = self._callbacks[event] or {}
+        table.insert(self._callbacks[event], { owner = owner, func = func, n = select("#", ...), ... })
+        return owner
+    end
+    function mixin:UnregisterCallback(event, owner)
+        local list = self._callbacks[event] or {}
+        for i = #list, 1, -1 do
+            if list[i].owner == owner then table.remove(list, i) end
+        end
+    end
+    function mixin:TriggerEvent(event, ...)
+        if not self.Event[event] then
+            error("CallbackRegistryMixin:TriggerEvent event '" .. tostring(event) .. "' doesn't exist.", 2)
+        end
+        local list = {}
+        for i, c in ipairs(self._callbacks[event] or {}) do list[i] = c end   -- one may unregister
+        for _, c in ipairs(list) do
+            local args = { unpack(c, 1, c.n) }
+            for i = 1, select("#", ...) do args[c.n + i] = (select(i, ...)) end
+            c.func(c.owner, unpack(args, 1, c.n + select("#", ...)))
+        end
+    end
+    return mixin
+end
+local function mixInto(w, mixin)
+    for k, v in pairs(mixin) do rawset(w, k, v) end
+    w._callbacks = {}
+end
+
+-- MinimalSliderWithSteppersTemplate (Blizzard_SharedXML/Shared/Slider/
+-- MinimalSlider.xml:34, MinimalSlider.lua:33): the Slider, the Back and
+-- Forward buttons and the five labels (LeftText, RightText, TopText, MinText,
+-- MaxText, hidden, in Labels). Init's steps is the number of intervals, and its
+-- formatters are functions by label (MinimalSliderWithSteppersMixin.Label). A
+-- change of value (SetValue, a stepper's click, the slider's own SetValue)
+-- formats the labels, enables the steppers, then triggers OnValueChanged with
+-- the value; Init's own first value doesn't. A stepper's click is WoW.click.
+-- Not modelled: OnInteractStart / OnInteractEnd (nothing triggers them), the
+-- disabled colours, the sound, the narration.
+function CreateMinimalSliderFormatter(_, value)
+    if value == nil then return function(v) return v end end
+    if type(value) == "function" then return value end
+    return function() return value end
+end
+local STEPPERS = callbackMixin({ "OnValueChanged", "OnInteractStart", "OnInteractEnd" })
+MinimalSliderWithSteppersMixin = STEPPERS
+STEPPERS.Label = { Left = 1, Right = 2, Top = 3, Min = 4, Max = 5 }
+local function setStepperEnabled(button, enabled)
+    Methods.SetEnabled(button, enabled)
+    Methods.SetAlpha(button, enabled and 1 or 0.5)   -- STEPPER_DISABLED_ALPHA
+end
+function STEPPERS:FormatValue(value)
+    for id, formatter in pairs(self.formatters or {}) do
+        local label = self.Labels[id]
+        if label then
+            Methods.SetText(label, formatter(value))
+            Methods.Show(label)
+        end
+    end
+end
+function STEPPERS:IsSliderEnabled() return self.sliderEnabled ~= false end
+function STEPPERS:UpdateStepperStates()
+    if not self:IsSliderEnabled() then return end
+    local value, half = Methods.GetValue(self.Slider) or 0, Methods.GetValueStep(self.Slider) * 0.5
+    local lo, hi = Methods.GetMinMaxValues(self.Slider)
+    setStepperEnabled(self.Back, value > lo + half)
+    setStepperEnabled(self.Forward, value < hi - half)
+end
+function STEPPERS:Init(value, minValue, maxValue, steps, formatters)
+    Methods.SetMinMaxValues(self.Slider, minValue, maxValue)
+    Methods.SetValueStep(self.Slider, (maxValue - minValue) / steps)
+    Methods.SetValue(self.Slider, value)
+    self.formatters = formatters
+    self:FormatValue(value)
+    self:UpdateStepperStates()
+    self.Slider._scripts.OnValueChanged = function(_, v)
+        self:FormatValue(v)
+        self:UpdateStepperStates()
+        self:TriggerEvent("OnValueChanged", v)
+    end
+end
+-- The client's slider keeps a value in its range; the core's doesn't, so the
+-- step is clamped here.
+function STEPPERS:OnStepperClicked(forward)
+    local step = Methods.GetValueStep(self.Slider)
+    local lo, hi = Methods.GetMinMaxValues(self.Slider)
+    local value = Methods.GetValue(self.Slider) + (forward and step or -step)
+    Methods.SetValue(self.Slider, math.max(lo, math.min(hi, value)))
+end
+function STEPPERS:SetValue(value) Methods.SetValue(self.Slider, value) end
+function STEPPERS:SetEnabled(enabled)
+    self.sliderEnabled = enabled
+    Methods.SetEnabled(self.Slider, enabled)
+    if enabled then
+        self:UpdateStepperStates()
+    else
+        setStepperEnabled(self.Back, false)
+        setStepperEnabled(self.Forward, false)
+    end
+end
+function STEPPERS:Release()
+    self.Slider._scripts.OnValueChanged = nil
+    for _, label in ipairs(self.Labels) do Methods.Hide(label) end
+end
+WoW.templates.MinimalSliderWithSteppersTemplate = function(w)
+    mixInto(w, STEPPERS)
+    w.Slider = CreateFrame("Slider", nil, w, "MinimalSliderTemplate")
+    w.Back, w.Forward = CreateFrame("Button", nil, w), CreateFrame("Button", nil, w)
+    w.Back._scripts.OnClick = function() w:OnStepperClicked(false) end
+    w.Forward._scripts.OnClick = function() w:OnStepperClicked(true) end
+    w.Labels = {}
+    for i, key in ipairs({ "LeftText", "RightText", "TopText", "MinText", "MaxText" }) do
+        w[key] = Methods.CreateFontString(w, nil, "OVERLAY", "GameFontNormal")
+        Methods.Hide(w[key])
+        w.Labels[i] = w[key]
+    end
+end
+
+-- A menu's description (Blizzard_Menu's Menu.lua, MenuUtil.lua and
+-- MenuTemplates.lua): what a generator is given and fills. Modelled: the
+-- elements CreateTitle, CreateButton, CreateCheckbox, CreateRadio,
+-- CreateDivider and CreateSpacer add (each returned, and able to hold its own,
+-- a submenu), and on them SetEnabled / IsEnabled, CanSelect, IsRadio,
+-- IsCheckbox, IsSelected, GetData, Pick, HasElements and
+-- EnumerateElementDescriptions. The text is element.text, as MenuUtil's
+-- GetElementText reads it. isSelected gets the element's data, and a responder
+-- (setSelected, a button's callback) gets the data, { context, buttonName } and
+-- the open menu. Any other method (SetTooltip, SetScrollMode...) reads nil.
+local MENU = {}
+MENU.__index = MENU
+local function menuElement(fields)
+    fields._elements = {}
+    return setmetatable(fields, MENU)
+end
+local function insertElement(parent, fields)
+    local e = menuElement(fields)
+    table.insert(parent._elements, e)
+    return e
+end
+function MENU:CreateTitle(text) return insertElement(self, { text = text }) end
+function MENU:CreateButton(text, callback, data)
+    return insertElement(self, { text = text, responder = callback, data = data })
+end
+function MENU:CreateRadio(text, isSelected, setSelected, data)
+    return insertElement(self, { text = text, isRadio = true, isSelected = isSelected, responder = setSelected, data = data })
+end
+-- A checkbox's default response keeps the menu open (MenuResponse.Refresh).
+function MENU:CreateCheckbox(text, isSelected, setSelected, data)
+    return insertElement(self, { text = text, isCheckbox = true, isSelected = isSelected, responder = setSelected,
+                                 data = data, defaultResponse = "Refresh" })
+end
+function MENU:CreateDivider() return insertElement(self, {}) end
+function MENU:CreateSpacer() return insertElement(self, {}) end
+function MENU:EnumerateElementDescriptions() return ipairs(self._elements) end
+function MENU:HasElements() return #self._elements > 0 end
+function MENU:GetData() return self.data end
+function MENU:IsRadio() return self.isRadio end
+function MENU:IsCheckbox() return self.isCheckbox end
+function MENU:IsSelected()
+    if self.isSelected == nil then return false end
+    return self.isSelected(self.data)
+end
+function MENU:SetEnabled(enabled) self.isEnabled = enabled end
+function MENU:IsEnabled()
+    if self.isEnabled == nil then return true end
+    if type(self.isEnabled) == "function" then return self.isEnabled(self) end
+    return self.isEnabled
+end
+function MENU:CanSelect() return self:IsEnabled() and true or false end
+-- Returns whether it responded, and the response. menu is the kit's own
+-- argument: the client's element knows its menu.
+function MENU:Pick(context, buttonName, menu)
+    assert(context, "MenuElementDescriptionProxyMixin:Pick() called without an input context.")
+    if not self:CanSelect() then return false end
+    if not self.responder then return false end
+    local override = self.responder(self.data, { context = context, buttonName = buttonName }, menu)
+    return true, override or self.defaultResponse
+end
+-- Every element, depth first (MenuUtil.TraverseMenu). With reachable, not the
+-- ones in a disabled element's submenu, which doesn't open (Menu.lua:2399).
+local function menuElements(root, reachable, list)
+    list = list or {}
+    for _, e in ipairs(root and root._elements or {}) do
+        list[#list + 1] = e
+        if not reachable or e:IsEnabled() then menuElements(e, reachable, list) end
+    end
+    return list
+end
+
+-- WowStyle1DropdownTemplate (Blizzard_Menu/Mainline/MenuTemplates.xml:3;
+-- DropdownButtonMixin, DropdownButton.lua; WowStyle1DropdownMixin and
+-- DropdownSelectionTextMixin, MenuTemplates.lua:771, :982): its Background and
+-- Arrow textures and its Text, which shows the selected elements' texts, joined
+-- by LIST_DELIMITER (", "), else the default text. SetupMenu(generator) runs the
+-- generator at once on a shown dropdown, else at its OnShow; opening the menu
+-- runs it again. The template's own OnEnter and OnLeave set and clear
+-- dd.over (ButtonStateBehaviorMixin), so a test sees an addon that replaced them.
+-- A test reads and clicks the menu as the player does:
+--   WoW.choices(dd) -> the texts of its buttons, check boxes and radios, in
+--     order, as opening it would give them, and the first selected one's;
+--   WoW.pick(dd, text) opens it and clicks that element; false when there's
+--     none, or it, the entry whose submenu holds it, or the dropdown is disabled.
+-- Not modelled: the menu's frame (dd.menu is a table with its description), a
+-- mouse press opening it (dd:OpenMenu()), the mouse wheel, tooltips, sounds,
+-- the text's colour and the resizeToText key.
+local DROPDOWN = callbackMixin({ "OnUpdate", "OnMenuOpen", "OnMenuClose" })
+function DROPDOWN:SetupMenu(generator)
+    assert(type(generator) == "function", "DropdownButtonMixin:SetupMenu(generator): argument is not a function.")
+    self.menuGenerator = generator
+    if Methods.IsShown(self) then self:GenerateMenu() end
+end
+function DROPDOWN:GenerateMenu()
+    if not self.menuGenerator then return end
+    local root = menuElement({})
+    self.menuGenerator(self, root)
+    self.menuDescription = root
+    if self.menu then self.menu.description = root end
+    self:SignalUpdate()
+end
+function DROPDOWN:GetMenuDescription() return self.menuDescription end
+function DROPDOWN:HasElements() return self.menuDescription ~= nil and self.menuDescription:HasElements() end
+-- CollectSelectionData (DropdownButton.lua:20): the selections, and the radios
+-- before and after the first selected one that can be picked.
+function DROPDOWN:SignalUpdate()
+    local previous, following, selections, current = nil, nil, {}, nil
+    for _, e in ipairs(menuElements(self.menuDescription)) do
+        local selected = e:IsSelected()
+        if selected then selections[#selections + 1] = e end
+        if e:IsRadio() then
+            if selected then
+                current = current or e
+            elseif e:CanSelect() then
+                if not current then previous = e elseif not following then following = e end
+            end
+        end
+    end
+    self:TriggerEvent("OnUpdate", previous, following, selections)
+    self:UpdateToMenuSelections(self.menuDescription, selections)
+end
+DROPDOWN.Update = DROPDOWN.SignalUpdate
+function DROPDOWN:UpdateToMenuSelections(_, selections)
+    if self.disableSelectionText then return end
+    local text = self.selectionFunc and self.selectionFunc(selections)
+    if text == nil and #selections > 0 then
+        local texts = {}
+        for i, e in ipairs(selections) do
+            texts[i] = self.selectionTranslator and self.selectionTranslator(e) or e.text
+        end
+        text = self.dontConcatenateText and texts[1] or table.concat(texts, rawget(_G, "LIST_DELIMITER") or ", ")
+    end
+    self:SetText(text or self.defaultText)
+end
+function DROPDOWN:UpdateText() Methods.SetText(self.Text, self.text or self.defaultText) end
+function DROPDOWN:SetText(text) self.text = text; self:UpdateText() end
+function DROPDOWN:GetText() return self.text end
+function DROPDOWN:SetDefaultText(text) self.defaultText = text; self:UpdateText() end
+function DROPDOWN:GetDefaultText() return self.defaultText end
+function DROPDOWN:SetSelectionText(fn) self.selectionFunc = fn end
+function DROPDOWN:SetSelectionTranslator(fn) self.selectionTranslator = fn end
+function DROPDOWN:OverrideText(text)
+    if not text then return end
+    self.disableSelectionText = true
+    self:SetText(text)
+end
+function DROPDOWN:IsMenuOpen() return self.menu ~= nil end
+function DROPDOWN:OpenMenu()
+    if self._disabled or self.menu then return end
+    self:GenerateMenu()
+    if not self.menuDescription then return end
+    self.menu = { description = self.menuDescription }
+    self:TriggerEvent("OnMenuOpen", self)
+end
+function DROPDOWN:CloseMenu()
+    local menu = self.menu
+    if menu then
+        self.menu = nil
+        self:TriggerEvent("OnMenuClose", self, menu)
+    end
+    self:SignalUpdate()
+end
+function DROPDOWN:SetMenuOpen(open) if open then self:OpenMenu() else self:CloseMenu() end end
+function DROPDOWN:SetTooltip(fn) self.tooltipFunc = fn end   -- kept, never shown
+function DROPDOWN:EnableRegenerateOnResponse() self.shouldRegenerateOnResponse = true end
+function DROPDOWN:OnMenuResponse()
+    if self.shouldRegenerateOnResponse then self:GenerateMenu() else self:SignalUpdate() end
+end
+WoW.templates.WowStyle1DropdownTemplate = function(w)
+    mixInto(w, DROPDOWN)
+    w.Background = Methods.CreateTexture(w, nil, "BACKGROUND")
+    w.Arrow = Methods.CreateTexture(w, nil, "OVERLAY")
+    w.Text = Methods.CreateFontString(w, nil, "OVERLAY", "GameFontHighlight")
+    w._scripts.OnShow = function(self) self:GenerateMenu() end
+    w._scripts.OnEnter = function(self) if not self._disabled then self.over = true end end
+    w._scripts.OnLeave = function(self) if not self._disabled then self.over = nil end end
+end
+function WoW.choices(dd)
+    dd:GenerateMenu()
+    local texts, selected = {}, nil
+    for _, e in ipairs(menuElements(dd:GetMenuDescription())) do
+        if e.responder or e.isSelected then texts[#texts + 1] = e.text end
+        if selected == nil and e:IsSelected() then selected = e.text end
+    end
+    return texts, selected
+end
+-- A response of nil or CloseAll closes the menu, unless the element is a
+-- submenu (Menu.lua:2339); MenuResponse.Close closes it too.
+function WoW.pick(dd, text)
+    dd:OpenMenu()
+    if not dd.menu then return false end
+    for _, e in ipairs(menuElements(dd.menu.description, true)) do
+        if e.text == text and e.responder and e:CanSelect() then
+            local _, response = e:Pick("MouseButton", "LeftButton", dd.menu)
+            local names = rawget(_G, "MenuResponse") or {}
+            local closes = response ~= nil and (response == names.Close or response == names.CloseAll)
+            if closes or (response == nil and not e:HasElements()) then dd:CloseMenu() end
+            dd:OnMenuResponse()
+            return true
+        end
+    end
+    dd:CloseMenu()
+    return false
+end
+
 -- What a snippet sees besides its environment's own names: the restricted
 -- scope (RestrictedEnvironment.lua's RESTRICTED_FUNCTIONS_SCOPE and
 -- RestrictedExecution.lua's LOCAL_Restricted_Global_Functions), with plain
@@ -1838,6 +2458,30 @@ WoW.SECURE_SCOPE = {
     abs = math.abs, ceil = math.ceil, floor = math.floor, max = math.max, min = math.min,
     mod = math.fmod, random = math.random, sqrt = math.sqrt,
 }
+-- The macro-conditional functions a snippet calls directly (WowTestKit #156):
+-- DIRECT_MACRO_CONDITIONAL_NAMES (RestrictedEnvironment.lua:81, wow-ui-source
+-- forever 71619). Each calls the global of its name at the time, so a test's
+-- own UnitExists is the one the snippet gets. The core has
+-- SecureCmdOptionParse; the others are the stub's, and one it doesn't have is
+-- an error naming it. The client's copy the functions once, at load: a test's
+-- hook on the global reaches a snippet only here.
+WoW.MACRO_CONDITIONALS = {
+    "SecureCmdOptionParse", "GetShapeshiftForm", "IsStealthed", "UnitExists", "UnitIsDead", "UnitIsGhost",
+    "UnitPlayerOrPetInParty", "UnitPlayerOrPetInRaid",
+    "IsRightAltKeyDown", "IsLeftAltKeyDown", "IsAltKeyDown",
+    "IsRightControlKeyDown", "IsLeftControlKeyDown", "IsControlKeyDown",
+    "IsLeftShiftKeyDown", "IsRightShiftKeyDown", "IsShiftKeyDown", "IsModifierKeyDown", "IsModifiedClick",
+    "GetMouseButtonClicked",
+    "IsMounted", "IsSwimming", "IsSubmerged", "IsFlying", "IsFlyableArea", "IsAdvancedFlyableArea",
+    "IsDrivableArea", "IsIndoors", "IsOutdoors", "CanExitVehicle",
+}
+for _, name in ipairs(WoW.MACRO_CONDITIONALS) do
+    WoW.SECURE_SCOPE[name] = function(...)
+        local fn = rawget(_G, name)
+        if not fn then error("a snippet called " .. name .. ", which the stub doesn't define", 2) end
+        return fn(...)
+    end
+end
 
 -- Frame handles: one per frame, userdata as on the client.
 local handleFrame = setmetatable({}, { __mode = "k" })   -- handle -> frame
@@ -2040,15 +2684,53 @@ function HANDLE:ClearBindings()
     end
 end
 
+-- The same bindings set by an addon, out of combat (WowTestKit #157; all three
+-- are in the dump): SetOverrideBindingClick, SetOverrideBinding (a command:
+-- "CLICK <name>:<button>" is a click like the others, any other is kept as
+-- { owner, command, priority }; "" removes the owner's binding, as Blizzard's
+-- InputBindingManager.lua:102 clears one, and so does nil, as the Warcraft wiki
+-- says) and ClearOverrideBindings. In combat each does nothing
+-- and is recorded in WoW.blocked by its name (WoW.apiRefused).
+-- WoW.bindingEvents = true, which a stub sets once, also fires UPDATE_BINDINGS
+-- inside each call that goes through, for an addon that re-syncs on it and must
+-- guard against its own calls. Off until set: that the client fires it inside
+-- the call isn't measured. One binding per key: the last one set wins, whatever
+-- its priority, and clearing it doesn't bring another owner's back.
+local function bindingsChanged()
+    if WoW.bindingEvents then WoW.fire("UPDATE_BINDINGS") end
+end
+function SetOverrideBindingClick(owner, priority, key, name, button)
+    if WoW.apiRefused("SetOverrideBindingClick") then return end
+    WoW.overrideBindings[key] = { owner = owner, name = name, button = button, priority = priority }
+    bindingsChanged()
+end
+function SetOverrideBinding(owner, priority, key, command)
+    if WoW.apiRefused("SetOverrideBinding") then return end
+    if command == nil or command == "" then
+        local b = WoW.overrideBindings[key]
+        if b and b.owner == owner then WoW.overrideBindings[key] = nil end
+    else
+        local name, button = command:match("^CLICK ([^:]+):?(.*)$")
+        if button == "" then button = nil end
+        WoW.overrideBindings[key] = { owner = owner, name = name, button = button, priority = priority,
+                                      command = not name and command or nil }
+    end
+    bindingsChanged()
+end
+function ClearOverrideBindings(owner)
+    if WoW.apiRefused("ClearOverrideBindings") then return end
+    for key, b in pairs(WoW.overrideBindings) do
+        if b.owner == owner then WoW.overrideBindings[key] = nil end
+    end
+    bindingsChanged()
+end
+
 -- The SecureHandler* API goes through a protected frame of Blizzard's
 -- (SecureHandlersUpdateFrame, a SecureFrameTemplate) by SetAttribute: from
 -- addon code in combat that's refused, so these do nothing then and record
 -- the refusal (read in the source, not measured).
 local function apiRefused(what)
-    if WoW.combat then
-        table.insert(WoW.blocked, "SecureHandlersUpdateFrame:SetAttribute (" .. what .. ")")
-        return true
-    end
+    return WoW.apiRefused("SecureHandlersUpdateFrame:SetAttribute (" .. what .. ")")
 end
 
 function SecureHandlerSetFrameRef(frame, label, refFrame)
@@ -2284,10 +2966,15 @@ end
 function Methods.Click(b, button, down) WoW.click(b, button, down) end
 
 -- A key on an override binding clicks the button it names (CLICK
--- <name>:<button>), hidden or not. Returns whether a binding took it.
+-- <name>:<button>), hidden or not. One on another command (#157) adds it to
+-- WoW.commands on the down edge (down = true). Returns whether a binding took it.
 function WoW.pressKey(key, down)
     local b = WoW.overrideBindings[key]
     if not b then return false end
+    if b.command then
+        if down then table.insert(WoW.commands, b.command) end
+        return true
+    end
     local target = rawget(_G, b.name)
     if not target then error("no frame named " .. tostring(b.name) .. " for the binding of " .. key, 2) end
     WoW.click(target, b.button or "LeftButton", down)
@@ -2467,10 +3154,7 @@ end
 -- manager), then "setstate" "<attribute> <values>" (empty values remove the
 -- driver), or "delframe".
 local function driverRefused(what)
-    if WoW.combat then
-        table.insert(WoW.blocked, "SecureStateDriverManager:SetAttribute (" .. what .. ")")
-        return true
-    end
+    return WoW.apiRefused("SecureStateDriverManager:SetAttribute (" .. what .. ")")
 end
 local function setState(frame, setstate)
     if type(frame) ~= "table" then error("Invalid frame", 3) end
@@ -2515,8 +3199,14 @@ Kit.CORE_GLOBALS = { "CreateFrame", "issecretvalue", "print", "GetTime", "time",
                      "strmatch", "hooksecurefunc", "C_Timer", "pcall", "xpcall", "GetCursorPosition",
                      "SecureHandlerSetFrameRef", "SecureHandlerExecute", "SecureHandlerWrapScript",
                      "SecureHandlerUnwrapScript", "SecureCmdOptionParse", "RegisterAttributeDriver",
-                     "UnregisterAttributeDriver", "RegisterStateDriver", "UnregisterStateDriver" }
-Kit.CORE_FRAMEXML = { UIParent = "FrameXML UIParent.xml; a widget type of its own in the dump" }
+                     "UnregisterAttributeDriver", "RegisterStateDriver", "UnregisterStateDriver",
+                     "geterrorhandler", "seterrorhandler", "date", "GetServerTime", "CreateFont",
+                     "SetOverrideBinding", "SetOverrideBindingClick", "ClearOverrideBindings",
+                     "CreateMinimalSliderFormatter" }
+Kit.CORE_FRAMEXML = {
+    UIParent = "FrameXML UIParent.xml; a widget type of its own in the dump",
+    MinimalSliderWithSteppersMixin = "Blizzard_SharedXML/Shared/Slider/MinimalSlider.lua:33",
+}
 
 -- allowNil: the names that may read as nil (the addon's own globals before
 -- they're assigned, its SavedVariables, LibStub before a library creates it).

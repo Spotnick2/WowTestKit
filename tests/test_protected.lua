@@ -120,4 +120,51 @@ WoW.combat = false
 parent:Hide()
 check(not parent:IsShown() and hid == 1, "out of combat it hides, and the child gets its OnHide")
 
+-- One hook decides every refusal (#140): a stub's WoW.refused reaches the
+-- methods that check again, and WoW.apiRefused the state drivers.
+WoW.reset()
+local h = CreateFrame("Frame", "KitHook", UIParent, "KitSecureTemplate")
+WoW.combat = true
+local function touch()
+    h:SetPoint("CENTER")
+    h:SetAllPoints(UIParent)
+    h:SetAttribute("k", 1)
+    h:Hide()
+end
+touch()
+eq(#WoW.blocked, 4, "refused, each recorded once")
+check(#h._points == 0 and h:IsShown() and h:GetAttribute("k") == nil, "and nothing changed")
+local coreRefused, coreApi = WoW.refused, WoW.apiRefused
+WoW.refused = function() return false end
+touch()
+eq(#h._points, 2, "a replaced WoW.refused lets SetPoint and SetAllPoints through")
+check(h:GetAttribute("k") == 1 and not h:IsShown(), "SetAttribute and Hide too")
+h:ClearAllPoints()
+eq(#h._points, 0, "and ClearAllPoints")
+h:Show()
+check(h:IsShown(), "and Show")
+WoW.refused = coreRefused
+WoW.apiRefused = function() return false end
+RegisterStateDriver(h, "kit", "on")
+eq(h:GetAttribute("state-kit"), "on", "a replaced WoW.apiRefused lets a driver register")
+SecureHandlerExecute(h, [[ ran = true ]])
+eq(WoW.secureEnvironment(h).ran, true, "and the SecureHandler functions run")
+WoW.apiRefused = coreApi
+
+-- Blizzard's own code in a test.
+WoW.blocked = {}
+WoW.secureCode = true
+h:SetPoint("LEFT")
+h:SetWidth(33)
+RegisterStateDriver(h, "kit", "off")
+check(h:GetPoint(1) == "LEFT" and h:GetWidth() == 33, "WoW.secureCode: a protected frame's methods go through in combat")
+eq(h:GetAttribute("state-kit"), "off", "a driver registers")
+eq(#WoW.blocked, 0, "with nothing recorded")
+WoW.secureCode = false
+h:SetPoint("RIGHT")
+eq(#h._points, 1, "cleared, it refuses again")
+WoW.secureCode = true
+WoW.reset()
+eq(WoW.secureCode, false, "WoW.reset clears it")
+
 done("test_protected")

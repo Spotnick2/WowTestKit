@@ -27,6 +27,25 @@ same(rgba(fs), { 0.5, 0.5, 0.5, 0.5 }, "a font string's too")
 check(WoW.methodsCalled["Texture:GetVertexColor"] and WoW.methodsCalled["FontString:GetVertexColor"],
     "recorded on each type for the methods check")
 
+-- Its alpha is the region's own (#153): GetAlpha reads it, no SetAlpha runs.
+local a = f:CreateTexture()
+a:SetAlpha(0)
+local setAlpha = 0
+hooksecurefunc(a, "SetAlpha", function() setAlpha = setAlpha + 1 end)
+a:SetVertexColor(1, 1, 1, 0.5)
+eq(a:GetAlpha(), 0.5, "SetVertexColor's alpha is the texture's")
+eq(setAlpha, 0, "without a SetAlpha a hook would see")
+a:SetVertexColor(0, 1, 0)
+eq(a:GetAlpha(), 0.5, "no alpha given: it stays")
+a:SetGradient("VERTICAL", {}, {})
+a:SetVertexColor(1, 1, 1, 0.2)
+eq(a:GetAlpha(), 1, "a gradient's alpha is its colours'")
+
+local bar = CreateFrame("StatusBar")
+bar:SetStatusBarTexture("x")
+bar:SetStatusBarColor(1, 1, 1, 0.3)
+eq(bar:GetStatusBarTexture():GetAlpha(), 0.3, "a status bar colour's alpha is its fill's")
+
 -- A status bar's colour is its fill's vertex colour.
 local bar = CreateFrame("StatusBar", nil, UIParent)
 bar:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
