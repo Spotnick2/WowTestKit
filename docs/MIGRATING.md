@@ -20,6 +20,57 @@ message, where they affect a consumer. Some also change what a test exercises wi
 and their entry says so (#128's feature checks): read those against your stub and tests even when
 the counts match.
 
+- **The 2026-12 backlog (#140 to #158).** Eleven additions and corrections in one pin. The run of
+  every consumer against the kit changed five: GlassHouse (counts only), GlassUnitFrames, GuildSpy,
+  LibGlass and NodeRadar. Each is named below. In the others, a stub's own version still wins.
+  - **`SetVertexColor`'s alpha is the region's alpha (#153)**: `GetAlpha()` reads it, with no
+    `SetAlpha` call. Without an alpha argument it stays. **Silently, a test that reads
+    `t._alpha` or `GetAlpha()` after a `SetVertexColor(r, g, b, a)` now sees that alpha.**
+    - **LibGlass**: four checks of `test_material` fail, on a bug in the library: `SetSurfaceRim`
+      with a colour and no alpha calls `SetVertexColor(r, g, b, 1)`, which on the client sets the
+      rim's alpha to 1 instead of keeping it. Pass no alpha there.
+    - **GlassUnitFrames**: `test_power`'s "never the texture's own SetAlpha" reads `track._alpha`,
+      which LibGlass's vertex colour now sets. Check for a `SetAlpha` call instead (`w._log`).
+    - GlassUI's `-- WowTestKit #153:` block goes.
+  - **The Settings widgets' templates (#155)**, `MinimalSliderWithSteppersTemplate` and
+    `WowStyle1DropdownTemplate`, with `WoW.choices(dd)` and `WoW.pick(dd, text)`. Their methods are
+    set on the frame, **so they win over a stub's `WoW.Methods.SetupMenu`**, and a dropdown's
+    generator now runs at `SetupMenu` when it's shown. A stub's own `WoW.templates` entry wins.
+    - **GuildSpy** (`test_ui`) and **NodeRadar** (`test_options`, and `test_methods`' count of 100
+      recorded methods, now 99) read `dd._menu`, set by their `Methods.SetupMenu`: use `WoW.choices` and
+      `WoW.pick`, or set `WoW.templates.WowStyle1DropdownTemplate = nil` after the kit to keep
+      theirs for now.
+    - Buffy's, Magely's, Priestly's and Wildly's own models can go.
+  - **A tooltip's points and lines (#145, #146).** `SetOwner` drops the points set before it, unless
+    the anchor is `ANCHOR_PRESERVE`: an addon that anchors a tooltip first has a bug the tests now
+    show. A named tooltip's lines are the font strings `<name>TextLeft<n>` and `<name>TextRight<n>`,
+    `OnTooltipCleared` runs on `SetOwner`, `ClearLines` and `Hide`, and `CreateFont` exists.
+    **Silently, code behind `if _G[name .. "TextLeft1"] then`, and an `OnTooltipCleared` script, now
+    run.** GlassHouse's two blocks can go. Its counts drop by up to 2 a file even before that, since
+    its stub finds the kit's strings and no longer makes its own.
+  - **The error handler (#158)**: `geterrorhandler()` and `seterrorhandler(fn)`. The default one
+    keeps each error in `WoW.errors`. **Silently, an error an addon hands to it is recorded where the
+    missing global used to stop the test**: end such a test with `eq(#WoW.errors, 0, ...)`. A stub's
+    own (Priestly) can go: the kit keeps the error as given, not through `tostring`.
+  - **`date` and `GetServerTime` (#142, #149)** read `time()`, so `WoW.epoch`. ParsePartout's fixed
+    `1797000000` becomes `WoW.epoch = 1797000000` in its stub.
+  - **One place decides a combat refusal (#140).** `Show`, `Hide`, `SetPoint`, `ClearAllPoints`,
+    `SetAllPoints` and `SetAttribute` now ask the stub's `WoW.refused` when it replaces the core's,
+    and `WoW.apiRefused(record)` decides for the state drivers, the `SecureHandler*` functions and
+    the override bindings. **Silently, a replacement that returns false now lets those six through.**
+    `WoW.secureCode = true` lets Blizzard's own code run in combat. GlassRaidFrames' copies of the
+    point methods can go.
+  - **Override bindings from an addon (#157)**: `SetOverrideBindingClick`, `SetOverrideBinding` and
+    `ClearOverrideBindings`, refused in combat. ParsePartout's can go. `UPDATE_BINDINGS` is fired only
+    with `WoW.bindingEvents = true`.
+  - **Macro conditionals in a snippet (#156)**: the 30 names Blizzard's environment gives
+    (`UnitExists`, `IsShiftKeyDown`, …) call the test's global of that name. One the stub doesn't
+    define is an error naming it. LibGroupBuffs' and ParsePartout's lists can go.
+  - **Aura groups, and `Kit.allowMethods` by intrinsic (#141).** `CustomAuraContainerTemplate` has
+    `AddAuraGroup` and the rest. An allowed method can be named on the intrinsic
+    (`["AuraContainer:SetUnit"]`), and a plain Frame that calls it then fails. A method the base type
+    lacks is recorded on the intrinsic (`WoW.methodsCalled["DropdownButton:SetupMenu"]`, before
+    `"Button:SetupMenu"`). An entry on the base type still passes the check.
 - **FrameXML's font objects are defined (#152).** `Kit.CORE_FONTS` lists them: the common
   `GameFont*`, `NumberFontNormal`, `ChatFontNormal`, `GameTooltipText`, `GameTooltipHeaderText`,
   `MailTextFontNormal` and `InvoiceTextFontNormal`. Each is its own global with `GetName`,
@@ -269,12 +320,10 @@ SetClampedToScreen, ClearPoint, StartSizing) and records `name:Method` in
   dispatch and the core's methods check. `InCombatLockdown()` then reads false inside the call,
   so a helper whose code asks it shows or hides with `WoW.setShown(frame, shown)` instead (no
   refusal at all). A stub's guard that checks `w._protected` checks `WoW.isProtected(w)`.
-- **Replacing `WoW.refused` changes only the dispatch's check.** The core's `Show`, `Hide`,
-  `SetPoint`, `ClearAllPoints`, `SetAllPoints` and `SetAttribute` check again with their own copy,
-  so a replacement that returns false doesn't let the call through: the core still refuses it.
-  A replacement that raises an error works, since the dispatch checks first: Apotheca's
-  `WoW.strictLockdown` (an error at the call) moves there, as the dispatch refuses before a
-  `Methods` wrapper runs.
+- **Replacing `WoW.refused` changes every check** (since #140; before, only the dispatch's: `Show`,
+  `Hide`, `SetPoint`, `ClearAllPoints`, `SetAllPoints` and `SetAttribute` refused again on their own).
+  A replacement that raises works too: Apotheca's `WoW.strictLockdown` (an error at the call) moves
+  there, as the dispatch refuses before a `Methods` wrapper runs.
 
 ### Unit events (WowTestKit #17, #94)
 
