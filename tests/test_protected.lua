@@ -189,6 +189,27 @@ asked = 0
 h:Show()
 eq(asked, 3, "Show, SetWidth and SetPoint, once each")
 WoW.Methods.Show = coreShow
+-- One that raised is void for the next call on the same widget too, even
+-- before that call has asked (a WoW.onMethodCall hook runs first).
+WoW.refused = function() return false end
+h:Hide()
+WoW.Methods.Show = function() error("stub", 0) end
+pcall(h.Show, h)
+local early = function(w, m) if m == "Show" then coreShow(w) end end
+table.insert(WoW.onMethodCall, early)
+WoW.refused = function() return true end
+h:Show()
+table.remove(WoW.onMethodCall)
+check(not h:IsShown(), "a failed call's answer doesn't serve the next call")
+-- A caught failure inside a method leaves the method's own answer.
+local corePoint = WoW.Methods.SetPoint
+WoW.Methods.SetPoint = function() error("stub", 0) end
+WoW.Methods.Show = function(w) pcall(w.SetPoint, w, "LEFT"); coreShow(w) end
+asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+h:Show()
+eq(asked, 2, "Show and the SetPoint it caught, once each")
+WoW.Methods.SetPoint, WoW.Methods.Show = corePoint, coreShow
 -- Nor does a call its own script makes.
 h:Hide()
 h:SetScript("OnShow", function(self) WoW.Methods.Show(self) end)

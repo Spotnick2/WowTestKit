@@ -163,6 +163,23 @@ for response, open in pairs({ [3] = true, [4] = false }) do
     eq(dd:IsMenuOpen(), open, "from a submenu, MenuResponse " .. response .. (open and " leaves the dropdown open" or " closes it all"))
     dd:CloseMenu()
 end
+-- A responder that closes, reopens or regenerates its own menu.
+local closed = 0
+dd:RegisterCallback("OnMenuClose", function() closed = closed + 1 end, order)
+dd:SetupMenu(function(_, root) root:CreateButton("go", function() dd:CloseMenu() end) end)
+updates = 0
+dd:RegisterCallback("OnUpdate", function() updates = updates + 1 end, order)
+dd:OpenMenu()
+updates = 0
+check(WoW.pick(dd, "go") and not dd:IsMenuOpen(), "a responder may close its own dropdown")
+check(closed == 1 and updates == 1, "closed once, updated once, with no response after")
+dd:SetupMenu(function(_, root) root:CreateButton("go", function() dd:CloseMenu(); dd:OpenMenu() end) end)
+check(WoW.pick(dd, "go") and dd:IsMenuOpen(), "one it opened again stays")
+dd:CloseMenu()
+dd:SetupMenu(function(_, root) root:CreateButton("go", function() dd:GenerateMenu(); return 3 end) end)
+check(WoW.pick(dd, "go") and not dd:IsMenuOpen(), "one it regenerated still gets the response")
+dd:UnregisterCallback("OnUpdate", order)
+dd:UnregisterCallback("OnMenuClose", order)
 local events = #order
 dd:SetupMenu(function() end)
 dd:OpenMenu()

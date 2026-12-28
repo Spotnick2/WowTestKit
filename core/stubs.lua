@@ -327,29 +327,39 @@ WoW.onMethodCall = {}
 
 -- The refusal the dispatch has already asked about: the core's method then
 -- doesn't ask again, so WoW.refused runs once per call (#140). A direct
--- Methods.Show(w) asks for itself (methodRefused). The answer holds for one
--- use, while the call that asked (asked.by, whose first argument is the widget)
--- is still running: one that raised is off the stack, so its answer is void.
+-- Methods.Show(w) asks for itself (methodRefused). Each call that asked has its
+-- own answer, a table in its local named "answer", good for one use while that
+-- very call is running: one that raised is off the stack, so its answer is
+-- dropped, and the outer call's is the current one again.
 local getinfo, getlocal = debug.getinfo, debug.getlocal
-local asked
-local function running(fn, w)
+local asked   -- the innermost answer; answer.outer is the enclosing call's
+local function running(answer)
     local level = 3
     local info = getinfo(level, "f")
     while info do
-        if info.func == fn then
-            local _, first = getlocal(level, 1)
-            if first == w then return true end
+        if info.func == answer.by then
+            local i = 1
+            local name, value = getlocal(level, i)
+            while name do
+                if name == "answer" and value == answer then return true end
+                i = i + 1
+                name, value = getlocal(level, i)
+            end
         end
         level = level + 1
         info = getinfo(level, "f")
     end
     return false
 end
+local function currentAnswer()
+    while asked and not running(asked) do asked = asked.outer end
+    return asked
+end
 local function methodRefused(w, k)
-    local a = asked
-    if a and a.widget == w and a.method == k then
-        asked = nil
-        if running(a.by, w) then return false end
+    local current = currentAnswer()
+    if current and not current.used and current.widget == w and current.method == k then
+        current.used = true
+        return false
     end
     return WoW.refused(w, k)
 end
@@ -369,9 +379,9 @@ local function method(k)
         if WoW.PROTECTED[k] and WoW.refused(self, k) then return nil end
         local impl = Methods[k]
         if impl and WoW.PROTECTED[k] then
-            local outer = asked
-            asked = { widget = self, method = k, by = dispatch }
-            return restoreAsked(outer, impl(self, ...))
+            local answer = { widget = self, method = k, by = dispatch, outer = currentAnswer() }
+            asked = answer
+            return restoreAsked(answer.outer, impl(self, ...))
         end
         if impl then return impl(self, ...) end
         return nil
@@ -631,10 +641,11 @@ end
 -- Asked once, as SetShown; the Show or Hide it runs (a stub's own too) isn't.
 local function setShownMethod(w, v)
     if methodRefused(w, "SetShown") then return end
-    local outer, k = asked, v and "Show" or "Hide"
-    asked = { widget = w, method = k, by = setShownMethod }
+    local k = v and "Show" or "Hide"
+    local answer = { widget = w, method = k, by = setShownMethod, outer = currentAnswer() }
+    asked = answer
     Methods[k](w)
-    asked = outer
+    asked = answer.outer
 end
 Methods.SetShown = setShownMethod
 function Methods.IsShown(w) return w._shown end
@@ -2495,15 +2506,17 @@ end
 -- A response of nil or CloseAll closes the menu, unless the element is a
 -- submenu (Menu.lua:2339). MenuResponse.Close closes the menu that holds the
 -- element (:2351), so from a submenu dd's own stays open. The menu manager
--- closes it, not dd:CloseMenu(), so the response's update is the only one.
+-- closes it, not dd:CloseMenu(), so the response's update is the only one. An
+-- element whose menu its own responder closed sends no response (:525).
 function WoW.pick(dd, text)
     dd:OpenMenu()
     if not dd.menu then return false end
     for _, e in ipairs(menuElements(dd.menu.description, true)) do
         if e.text == text and e.responder and e:CanSelect() then
-            local _, response = e:Pick(INPUT_MOUSE_BUTTON, "LeftButton", dd.menu)
-            local inRoot = false
-            for _, top in dd.menu.description:EnumerateElementDescriptions() do inRoot = inRoot or top == e end
+            local menu, inRoot = dd.menu, false
+            for _, top in menu.description:EnumerateElementDescriptions() do inRoot = inRoot or top == e end
+            local _, response = e:Pick(INPUT_MOUSE_BUTTON, "LeftButton", menu)
+            if dd.menu ~= menu then return true end
             local closesAll = response == nil or response == RESPONSE_CLOSE_ALL
             if (response == RESPONSE_CLOSE and inRoot) or (closesAll and not e:HasElements()) then menuClosed(dd) end
             dd:OnMenuResponse()
