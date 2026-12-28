@@ -120,4 +120,139 @@ WoW.combat = false
 parent:Hide()
 check(not parent:IsShown() and hid == 1, "out of combat it hides, and the child gets its OnHide")
 
+-- One hook decides every refusal (#140): a stub's WoW.refused reaches the
+-- methods that check again, and WoW.apiRefused the state drivers.
+WoW.reset()
+local h = CreateFrame("Frame", "KitHook", UIParent, "KitSecureTemplate")
+WoW.combat = true
+local function touch()
+    h:SetPoint("CENTER")
+    h:SetAllPoints(UIParent)
+    h:SetAttribute("k", 1)
+    h:Hide()
+end
+touch()
+eq(#WoW.blocked, 4, "refused, each recorded once")
+check(#h._points == 0 and h:IsShown() and h:GetAttribute("k") == nil, "and nothing changed")
+local coreRefused, coreApi = WoW.refused, WoW.apiRefused
+WoW.refused = function() return false end
+touch()
+eq(#h._points, 2, "a replaced WoW.refused lets SetPoint and SetAllPoints through")
+check(h:GetAttribute("k") == 1 and not h:IsShown(), "SetAttribute and Hide too")
+h:ClearAllPoints()
+eq(#h._points, 0, "and ClearAllPoints")
+h:Show()
+check(h:IsShown(), "and Show")
+-- Asked once per call, through the widget or straight from Methods.
+local asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+for _, call in ipairs({ { "SetPoint", "LEFT" }, { "ClearAllPoints" }, { "SetAllPoints" }, { "SetAttribute", "k", 2 }, { "Hide" }, { "Show" },
+        { "SetShown", false }, { "SetShown", true } }) do
+    asked = 0
+    h[call[1]](h, call[2], call[3])
+    eq(asked, 1, call[1] .. " through the widget asks once")
+    WoW.Methods[call[1]](h, call[2], call[3])
+    eq(asked, 2, "WoW.Methods." .. call[1] .. " asks too")
+end
+local allowance = 1
+WoW.refused = function() allowance = allowance - 1; return allowance < 0 end
+h:ClearAllPoints()
+eq(#h._points, 0, "a one-shot allowance lets one call through")
+h:SetPoint("CENTER")
+eq(#h._points, 0, "and not the next")
+-- A stub's method that never reaches the core's leaves nothing allowed.
+local coreShow = WoW.Methods.Show
+WoW.Methods.Show = function() end
+asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+h:Show()
+WoW.Methods.Show = coreShow
+WoW.Methods.Show(h)
+eq(asked, 2, "a later direct call still asks")
+-- Nor one that raises.
+WoW.Methods.Show = function() error("stub", 0) end
+local ok, err = pcall(h.Show, h)
+WoW.Methods.Show = coreShow
+check(not ok and err == "stub", "a stub's method raises its own error")
+h:Hide()
+WoW.refused = function() return true end
+WoW.Methods.Show(h)
+check(not h:IsShown(), "and a later direct call is refused")
+local allowed = 1
+WoW.refused = function() allowed = allowed - 1; return allowed < 0 end
+h:SetShown(true)
+check(h:IsShown(), "a one-shot allowance covers a SetShown")
+WoW.refused = function() asked = asked + 1; return false end
+-- A stub's method that calls another first: each is asked about once.
+WoW.Methods.Show = function(w) w:SetWidth(5); w:SetPoint("LEFT"); coreShow(w) end
+asked = 0
+h:Show()
+eq(asked, 3, "Show, SetWidth and SetPoint, once each")
+WoW.Methods.Show = coreShow
+-- One that raised is void for the next call on the same widget too, even
+-- before that call has asked (a WoW.onMethodCall hook runs first).
+WoW.refused = function() return false end
+h:Hide()
+WoW.Methods.Show = function() error("stub", 0) end
+pcall(h.Show, h)
+local early = function(w, m) if m == "Show" then coreShow(w) end end
+table.insert(WoW.onMethodCall, early)
+WoW.refused = function() return true end
+h:Show()
+table.remove(WoW.onMethodCall)
+check(not h:IsShown(), "a failed call's answer doesn't serve the next call")
+-- A caught failure inside a method leaves the method's own answer.
+local corePoint = WoW.Methods.SetPoint
+WoW.Methods.SetPoint = function() error("stub", 0) end
+WoW.Methods.Show = function(w) pcall(w.SetPoint, w, "LEFT"); coreShow(w) end
+asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+h:Show()
+eq(asked, 2, "Show and the SetPoint it caught, once each")
+WoW.Methods.SetPoint, WoW.Methods.Show = corePoint, coreShow
+-- A coroutine it resumes has answers of its own, and leaves the method's.
+local function inCoroutine(fn) return assert(coroutine.resume(coroutine.create(fn))) end
+WoW.Methods.Show = function(w) inCoroutine(function() w:SetPoint("LEFT") end); coreShow(w) end
+asked = 0
+h:Show()
+eq(asked, 2, "Show and the SetPoint in its coroutine, once each")
+WoW.Methods.Show = function(w) inCoroutine(function() coreShow(w) end) end
+asked = 0
+h:Show()
+eq(asked, 2, "a direct call in another coroutine asks for itself")
+WoW.Methods.Show = coreShow
+asked = 0
+inCoroutine(function() h:SetShown(true) end)
+eq(asked, 1, "SetShown inside a coroutine asks once")
+-- Nor does a call its own script makes.
+h:Hide()
+h:SetScript("OnShow", function(self) WoW.Methods.Show(self) end)
+asked = 0
+h:Show()
+eq(asked, 2, "a direct call from the method's own script asks for itself")
+h:SetScript("OnShow", nil)
+WoW.refused = coreRefused
+WoW.apiRefused = function() return false end
+RegisterStateDriver(h, "kit", "on")
+eq(h:GetAttribute("state-kit"), "on", "a replaced WoW.apiRefused lets a driver register")
+SecureHandlerExecute(h, [[ ran = true ]])
+eq(WoW.secureEnvironment(h).ran, true, "and the SecureHandler functions run")
+WoW.apiRefused = coreApi
+
+-- Blizzard's own code in a test.
+WoW.blocked = {}
+WoW.secureCode = true
+h:SetPoint("LEFT")
+h:SetWidth(33)
+RegisterStateDriver(h, "kit", "off")
+check(h:GetPoint(1) == "LEFT" and h:GetWidth() == 33, "WoW.secureCode: a protected frame's methods go through in combat")
+eq(h:GetAttribute("state-kit"), "off", "a driver registers")
+eq(#WoW.blocked, 0, "with nothing recorded")
+WoW.secureCode = false
+h:SetPoint("RIGHT")
+eq(#h._points, 1, "cleared, it refuses again")
+WoW.secureCode = true
+WoW.reset()
+eq(WoW.secureCode, false, "WoW.reset clears it")
+
 done("test_protected")

@@ -39,6 +39,49 @@ eq(ev.SetNormalFontObject, nil, "with a Frame's methods only (feature detection 
 ev:SetPoint("TOP")
 check(Kit.checkMethods() > 0, "Kit.checkMethods passes every call made on them")
 
+-- A mixin method allowed on the intrinsic's name is on it alone (#141).
+Kit.allowMethods({ ["AuraContainer:SetUnit"] = "Blizzard_AuraContainer.lua:28" })
+local ac = CreateFrame("AuraContainer", nil, UIParent)
+eq(type(ac.SetUnit), "function", "allowed on AuraContainer, a container has it")
+eq(CreateFrame("Frame").SetUnit, nil, "a plain Frame doesn't")
+eq(CreateFrame("EventFrame").SetUnit, nil, "nor another intrinsic Frame")
+ac:SetUnit("player")
+check(WoW.methodsCalled["AuraContainer:SetUnit"] and not WoW.methodsCalled["Frame:SetUnit"],
+    "its call is recorded on the intrinsic")
+ac:SetSize(1, 2)
+check(ac:GetWidth() == 1 and WoW.methodsCalled["Frame:SetSize"], "the base type's methods stay the Frame's")
+check(WoW.isWidget(ac), "and it's a widget")
+local hooked = 0
+hooksecurefunc(getmetatable(ac).__index, "SetAlpha", function() hooked = hooked + 1 end)
+CreateFrame("Frame"):SetAlpha(1)
+ac:SetAlpha(1)
+eq(hooked, 2, "it shares its base type's method table: a hook there reaches both")
+check(Kit.checkMethods() > 0, "Kit.checkMethods takes the pair")
+
+-- A stub's own Methods entry reads on every type: only the container's call
+-- passes the check. A pair allowed on the base type covers both.
+local realCheck, results = check, {}
+local function outcome(opts)
+    results = {}
+    check = function(ok, msg) results[tostring(msg):match("[%w_]+:[%w_]+") or msg] = ok and true or false end
+    Kit.checkMethods(opts)
+    check = realCheck
+    return results
+end
+function WoW.Methods.KitMixinCall() end
+WoW.methodsCalled = {}
+ac:KitMixinCall()
+CreateFrame("Frame"):KitMixinCall()
+local r = outcome({ allow = { ["AuraContainer:KitMixinCall"] = "a mixin's" } })
+check(r["AuraContainer:KitMixinCall"] == true, "the container's call passes")
+check(r["Frame:KitMixinCall"] == false, "a plain Frame's fails")
+r = outcome({ allow = { ["Frame:KitMixinCall"] = "a mixin's" } })
+check(r["AuraContainer:KitMixinCall"] == true and r["Frame:KitMixinCall"] == true, "allowed on Frame: both pass")
+r = outcome()
+check(r["AuraContainer:KitMixinCall"] == false, "allowed nowhere: the container's fails")
+WoW.Methods.KitMixinCall = nil
+WoW.methodsCalled = {}
+
 -- A plain type, and a type that is one on the build, are unchanged.
 local b = CreateFrame("Button")
 check(b._type == "Button" and b._intrinsic == nil, "a plain Button has no _intrinsic")

@@ -191,4 +191,64 @@ check(g.ProcLoop ~= g.ProcStartAnim, "two of them")
 g.ProcLoop:Play()
 eq(g.ProcLoop:IsPlaying(), true, "ProcLoop plays")
 
+-- Aura groups (#141).
+local g = CreateFrame("AuraContainer", nil, UIParent, "CustomAuraContainerTemplate")
+eq(g:GetAuraGroupFrameCount("debuffs"), 0, "a group that doesn't exist is an empty one")
+eq(g:GetAuraGroupFrame("debuffs", 1), nil, "with no frames")
+check(not g:HasAuraGroup("debuffs"), "and isn't there")
+local made, during, mine = 0, nil, { elementSpacing = 3 }
+local ret = select("#", g:AddAuraGroup("debuffs", "HARMFUL", {
+    candidateFilters = { maxDuration = 60 }, layout = mine, templateNames = { "KitExtraTemplate" },
+    initializeFrame = function(b)
+        made = made + 1
+        during = g:GetAuraGroupFrameCount("debuffs")
+        check(b:IsShown() and b.SetIcon ~= nil, "initializeFrame gets a shown button with the template")
+    end,
+}))
+eq(ret, 0, "AddAuraGroup returns nothing")
+eq(made, 10, "a batch of 10 is made at once")
+eq(during, 0, "before the group exists")
+eq(g:GetAuraGroupFrameCount("debuffs"), 10, "the group owns them")
+local b1 = g:GetAuraGroupFrame("debuffs", 1)
+check(b1._intrinsic == "AuraButton" and not b1:IsShown() and b1:GetParent() == g, "AuraButtons on the container, hidden")
+eq(g:GetAuraGroupFrame("debuffs", 11), nil, "and no more")
+local rec = g._groups.debuffs
+check(rec.filter == "HARMFUL" and rec.enabled and rec.candidateFilters.maxDuration == 60, "what was asked is kept")
+eq(rec.maxFrameCount, math.huge, "maxFrameCount defaults to infinity")
+check(rec.layout.elementSpacing == 3 and rec.layout.lineSpacing == 0 and rec.layout.forceNewLine == false,
+    "the layout is over Blizzard's defaults")
+mine.elementSpacing = 9
+eq(rec.layout.elementSpacing, 3, "in a copy")
+eq(g._refreshes, 1, "adding it is a refresh")
+g:SetAuraGroupFilterString("debuffs", "HARMFUL")
+eq(g._refreshes, 1, "the same filter isn't")
+g:SetAuraGroupFilterString("debuffs", "HARMFUL|RAID")
+check(rec.filter == "HARMFUL|RAID" and g._refreshes == 2, "another is")
+g:SetAuraGroupEnabled("debuffs", false)
+check(g:IsAuraGroupEnabled("debuffs") == false and g._refreshes == 3, "SetAuraGroupEnabled is")
+g:SetAuraGroupCandidateFilters("debuffs", { isStealable = true })
+check(rec.candidateFilters.isStealable and rec.candidateFilters.maxDuration == nil and g._refreshes == 4,
+    "SetAuraGroupCandidateFilters replaces them")
+g:SetAuraGroupMaxFrameCount("debuffs", 4)
+g:SetAuraGroupLayout("debuffs", { elementWidth = 20 })
+g:SetAuraGroupSortMethod("debuffs", 2, 1)
+check(rec.maxFrameCount == 4 and rec.layout.elementWidth == 20 and rec.layout.elementSpacing == 0
+    and rec.sortMethod == 2 and rec.sortDirection == 1, "the layout, count and sort are kept")
+eq(g._refreshes, 4, "with no refresh of the auras")
+g:AddAuraSlot("glow", "HELPFUL")
+check(g:GetAuraSlotFrame("glow") and g:HasAuraGroup("debuffs"), "slots and groups live together")
+g:SetAuraSlotFilterString("glow", "HELPFUL|PLAYER")
+check(g._slots.glow.filter == "HELPFUL|PLAYER" and g._refreshes == 6, "SetAuraSlotFilterString refreshes on a change")
+g:SetAuraSlotFilterString("glow", "HELPFUL|PLAYER")
+eq(g._refreshes, 6, "and only then")
+fails(function() g:AddAuraGroup("debuffs", "HARMFUL") end, "already exists", "the same key again")
+fails(function() g:AddAuraGroup("", "HARMFUL") end, "groupKey must be", "an empty key")
+fails(function() g:AddAuraGroup("x", "NOPE") end, "Unknown aura filter", "an unknown filter")
+fails(function() g:AddAuraGroup("x", "HARMFUL", { maxFrameCount = 1.5 }) end, "maxFrameCount must be", "a fractional count")
+fails(function() g:AddAuraGroup("x", "HARMFUL", { layout = { elementWidth = -1 } }) end, "elementWidth must be", "a negative width")
+fails(function() g:SetAuraGroupLayout("debuffs", { forceNewLine = 1 }) end, "forceNewLine must be", "a number for forceNewLine")
+fails(function() g:SetAuraGroupLayout("debuffs", { lineSpacing = "a" }) end, "lineSpacing must be", "a text spacing")
+fails(function() g:SetAuraGroupEnabled("none", true) end, "was not found", "a group that isn't there")
+check(not g:HasAuraGroup("x"), "a refused group isn't added")
+
 done("test_aura_templates")

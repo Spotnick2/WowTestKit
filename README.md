@@ -119,30 +119,58 @@ run's results couldn't all be read. 2 means it couldn't run.
   combat refusal: a refused call is seen too, with `WoW.combat` and `WoW.isProtected(widget)` as
   they are at the call. `table.insert(WoW.onMethodCall, fn)` in the stub; `WoW.reset` keeps the
   list, a fresh client starts with an empty one.
+- **`WoW.refused(widget, method)`** decides every combat refusal of a widget's method, and
+  **`WoW.apiRefused(record)`** those of the protected functions (the state drivers, `SecureHandler*`,
+  the override bindings). A stub that replaces one decides for all of them.
+  **`WoW.secureCode = true`** says Blizzard's own code is running (a test that loads
+  `SecureGroupHeaders.lua`): nothing is refused until the test clears it, or `WoW.reset`. An addon's
+  script run meanwhile is let through too, unless the stub clears the flag around it.
+- **`WoW.errors`** lists what the default error handler got: `geterrorhandler()` returns it, and
+  `seterrorhandler(fn)` replaces it. No test fails on an entry by itself: check `#WoW.errors`.
+- **The clock:** `time()`, `date(format, t)` and `GetServerTime()` all read `WoW.epoch`, which moves
+  with `WoW.advance` and `WoW.tick`. `date` gives local time, so compare a whole date with `"!"`
+  (UTC) first in the format.
+- **`WoW.overrideBindings`** holds the bindings a snippet or the global `SetOverrideBinding*`
+  functions set, and `WoW.pressKey(key, down)` presses one. A command that isn't a `CLICK` goes to
+  `WoW.commands`. `WoW.bindingEvents = true` fires `UPDATE_BINDINGS` inside each global call
+  (unmeasured on the client, so off by default).
 - **`f._maskTextures`** lists the masks a frame made with `CreateMaskTexture`, in creation order
   (a texture's `t._masks` are the masks `AddMaskTexture` put on it). They aren't in `f._regions`,
   so `GetRegions()` doesn't return them: whether the client's does is unmeasured.
 - **`WoW.INTRINSIC`** maps each XML intrinsic Blizzard's source declares (`EventFrame`,
   `DropdownButton`, `ItemButton`, …) to its base type: `CreateFrame("DropdownButton")` makes a
-  `Button` (`w._type`), keeps the name asked for in `w._intrinsic`, and its calls are recorded on
-  `Button`, so the mixin's methods are `Kit.allowMethods` entries on the base type
-  (`["Button:SetupMenu"]`). A consumer adds its own: `WoW.INTRINSIC.MyIntrinsic = "Frame"`.
+  `Button` (`w._type`) and keeps the name asked for in `w._intrinsic`. A `Button`'s methods are
+  recorded on `Button`, and the mixin's on the intrinsic, so they are `Kit.allowMethods` entries on
+  its name (`["DropdownButton:SetupMenu"]`): a plain `Button` that calls one still fails. An entry on
+  the base type (`["Button:SetupMenu"]`) allows both. A consumer adds its own: `WoW.INTRINSIC.MyIntrinsic = "Frame"`.
 - **`WoW.templates`** builds what a template given to `CreateFrame` adds. The kit has the
   secure templates, `UIPanelScrollFrameTemplate`'s scroll bar, `ActionButtonSpellAlertTemplate`
-  (hidden, its `ProcLoop` and `ProcStartAnim` animation groups and three textures), and
-  Blizzard_AuraContainer's `CustomAuraContainerTemplate` and `CustomAuraButtonTemplate`.
+  (hidden, its `ProcLoop` and `ProcStartAnim` animation groups and three textures),
+  Blizzard_AuraContainer's `CustomAuraContainerTemplate` and `CustomAuraButtonTemplate`, and the
+  Settings widgets' `MinimalSliderWithSteppersTemplate` and `WowStyle1DropdownTemplate`.
   - **What the aura templates have:** the mixin methods an addon calls (`SetUnit`, `SetEnabled`,
     `AddAuraSlot`, `GetAuraSlotFrame`, `IsAuraSlotEnabled`, `SetAuraSlotEnabled`,
-    `SetAuraSlotCandidateFilters` and `UpdateAllAuras`; `SetApplicationBar`, `SetIcon` and
+    `SetAuraSlotFilterString`, `SetAuraSlotCandidateFilters` and `UpdateAllAuras`; the same for a
+    group, plus its layout, sort and `SetAuraGroupMaxFrameCount`; `SetApplicationBar`, `SetIcon` and
     `GetIcon` on a slot frame), with Blizzard's argument checks. A bar or icon must be under the
     slot frame and not explicitly protected, and a bar's options need `maxApplications`.
   - **What a test reads:** `c._unit` (`"none"` at first), `c._enabled` (`true` at first),
     `c._refreshes` (the engine's own refreshes included), `c._slots[key]` (`filter`,
-    `candidateFilters`, `enabled`, `frame`), `f._applicationBar` and `f._icon`.
+    `candidateFilters`, `enabled`, `frame`), `c._groups[key]` (also `layout`, `maxFrameCount`,
+    `sortMethod`, `sortDirection` and its `frames`, 10 of them), `f._applicationBar` and `f._icon`.
   - **What they don't do:** match or show auras. Their methods are set on the frame, so they
     aren't widget calls (`w._log`, `Kit.checkMethods`).
+  - **The slider:** `Init`, `SetValue`, `RegisterCallback`, `SetEnabled`, its labels and steppers.
+    `WoW.click(s.Forward)` is a step.
+  - **The dropdown:** `SetupMenu` runs the generator as the client does (at once when shown, else at
+    its OnShow). `WoW.choices(dd)` returns the menu's texts and the selected one, and
+    `WoW.pick(dd, text)` opens it and clicks one, returning false when the player couldn't. An element's method
+    the kit doesn't model (`SetTooltip`) reads nil.
+- **A named `GameTooltip`'s lines** are font strings, `<name>TextLeft<n>` and `<name>TextRight<n>`,
+  made when a line is first used (lines 1 and 2 at once with `GameTooltipTemplate`), and keep a font an addon gave them. `OnTooltipCleared` runs on
+  `SetOwner`, `ClearLines` and `Hide`.
 
-  A consumer's own `WoW.templates.<Name>` replaces the kit's.
+A consumer's own `WoW.templates.<Name>` replaces the kit's.
 
 ## A new client build
 

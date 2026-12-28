@@ -17,7 +17,10 @@
 -- Blizzard mixin adds in Lua (MapCanvasMixin's GetMapID...) aren't in the
 -- dump's widget walk: allow each pair, naming the Blizzard file, here or
 -- (so that it reads as a method while the addon runs) with Kit.allowMethods
--- before the addon loads. It fails, never skips, when nothing was recorded.
+-- before the addon loads. A mixin method called on an XML intrinsic is recorded
+-- on the intrinsic's name (AuraContainer:SetUnit, #141): allow it there, or on
+-- the base type (Frame:SetUnit), which then allows it on every Frame. It fails,
+-- never skips, when nothing was recorded.
 
 local ANIMATIONS = Kit.ANIMATION_TYPES
 
@@ -41,14 +44,18 @@ function Kit.checkMethods(opts)
 
     for _, name in ipairs(list) do
         local wtype, method = name:match("^([%w_]+):([%w_]+)$")
-        if allow[name] then
-            check(type(allow[name]) == "string" and allow[name] ~= "", "allowed with a reason: " .. name)
+        local base = wtype and WoW.INTRINSIC[wtype]
+        local why = allow[name] or (base and allow[base .. ":" .. method])
+        if why then
+            check(type(why) == "string" and why ~= "", "allowed with a reason: " .. name)
         elseif not wtype then
             check(false, "a recorded call reads Type:Method: " .. name)
         elseif ANIMATIONS[wtype] then
             -- Its own (from the dump's SimpleAnim<Type>API) or every animation's.
             check(known[name] or known["Animation:" .. method],
                 "method exists on Forever " .. Kit.BUILD .. ": " .. name .. " (its own or Animation's)")
+        elseif base then
+            check(false, "method exists on Forever " .. Kit.BUILD .. ": " .. name .. " (nor on " .. base .. ", its base type)")
         elseif types[wtype] then
             check(known[name], "method exists on Forever " .. Kit.BUILD .. ": " .. name)
         else
