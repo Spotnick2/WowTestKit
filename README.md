@@ -167,7 +167,7 @@ run's results couldn't all be read. 2 means it couldn't run.
     `WoW.pick(dd, text)` opens it and clicks one, returning false when the player couldn't. An element's method
     the kit doesn't model (`SetTooltip`) reads nil.
 - **A named `GameTooltip`'s lines** are font strings, `<name>TextLeft<n>` and `<name>TextRight<n>`,
-  made when a line is first used, and keep a font an addon gave them. `OnTooltipCleared` runs on
+  made when a line is first used (lines 1 and 2 at once with `GameTooltipTemplate`), and keep a font an addon gave them. `OnTooltipCleared` runs on
   `SetOwner`, `ClearLines` and `Hide`.
 
 A consumer's own `WoW.templates.<Name>` replaces the kit's.

@@ -18,19 +18,24 @@ tt:SetOwner(owner, "ANCHOR_RIGHT")
 eq(tt:GetNumPoints(), 0, "another anchor drops them")
 
 -- The lines.
-eq(rawget(_G, "KitTipTextLeft1"), nil, "no string before its line")
+check(KitTipTextLeft1 and KitTipTextRight2 and tt.TextLeft1 == KitTipTextLeft1 and tt.TextRight2 == KitTipTextRight2,
+    "GameTooltipTemplate makes lines 1 and 2 at once, as globals and keys")
+check(not KitTipTextLeft1:IsShown() and KitTipTextRight1:GetFontObject() == GameTooltipHeaderText, "hidden, in their fonts")
+eq(rawget(_G, "KitTipTextLeft3"), nil, "no other string before its line")
+local first = KitTipTextLeft1
 local regions = select("#", tt:GetRegions())
 tt:AddLine("title")
 tt:AddLine("body")
 tt:AddDoubleLine("left", "right")
 eq(KitTipTextLeft1:GetText(), "title", "line 1 is <name>TextLeft1")
+eq(KitTipTextLeft1, first, "the one the template made")
 eq(KitTipTextLeft2:GetText(), "body", "line 2 TextLeft2")
 check(KitTipTextLeft3:GetText() == "left" and KitTipTextRight3:GetText() == "right", "a double line has a right string")
-eq(rawget(_G, "KitTipTextRight2"), nil, "a single line has none")
+check(not KitTipTextRight2:IsShown(), "a single line shows none")
 eq(KitTipTextLeft1:GetFontObject(), GameTooltipHeaderText, "line 1 is in the header's font")
 eq(KitTipTextLeft2:GetFontObject(), GameTooltipText, "the others in the text's")
 check(KitTipTextLeft1:IsShown() and KitTipTextLeft1:GetParent() == tt, "shown, on the tooltip")
-eq(select("#", tt:GetRegions()) - regions, 4, "and among its regions")
+eq(select("#", tt:GetRegions()) - regions, 2, "and among its regions")
 
 -- Reused, with the font they were given.
 local small = CreateFont("KitSmallFont")
@@ -52,6 +57,10 @@ local bare = CreateFrame("GameTooltip", nil, UIParent)
 bare:AddLine("x")
 eq(bare:NumLines(), 1, "an unnamed tooltip keeps its lines")
 eq(select("#", bare:GetRegions()), 0, "with no strings")
+local loose = CreateFrame("GameTooltip", nil, UIParent, "SharedNoHeaderTooltipTemplate")
+loose:AddLine("x")
+check(loose.TextLeft1:GetText() == "x" and loose.TextLeft1:GetFontObject() == GameTooltipText,
+    "the template's strings need no name, and SharedNoHeaderTooltipTemplate's first is plain text")
 local theirs = {}
 rawset(_G, "KitTip2TextLeft1", theirs)
 local tt2 = CreateFrame("GameTooltip", "KitTip2", UIParent)

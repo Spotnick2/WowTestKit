@@ -328,6 +328,21 @@ WoW.onMethodCall = {}
 -- A method: records "Type:Method" for the widget it's called on, logs the
 -- call, runs the WoW.onMethodCall hooks, refuses a protected one in combat,
 -- then runs the implementation (nil without one).
+-- The refusal the dispatch has already asked about: the core's method then
+-- doesn't ask again, so WoW.refused runs once per call (#140). A direct
+-- Methods.Show(w) asks for itself (methodRefused).
+local askedWidget, askedMethod
+local function methodRefused(w, k)
+    if askedWidget == w and askedMethod == k then
+        askedWidget, askedMethod = nil, nil
+        return false
+    end
+    return WoW.refused(w, k)
+end
+local function restoreAsked(w, k, ...)
+    askedWidget, askedMethod = w, k
+    return ...
+end
 local function method(k)
     return function(self, ...)
         record(self, k)
@@ -335,6 +350,11 @@ local function method(k)
         for _, fn in ipairs(WoW.onMethodCall) do fn(self, k, ...) end
         if WoW.PROTECTED[k] and WoW.refused(self, k) then return nil end
         local impl = Methods[k]
+        if impl and WoW.PROTECTED[k] then
+            local w, m = askedWidget, askedMethod
+            askedWidget, askedMethod = self, k
+            return restoreAsked(w, m, impl(self, ...))
+        end
         if impl then return impl(self, ...) end
         return nil
     end
@@ -518,9 +538,9 @@ function Methods.IsProtected(w) return isProtected(w), w._protected == true end
 
 -- A protected frame refuses the WoW.PROTECTED methods in combat, as the
 -- client does: nothing happens and the call is recorded in WoW.blocked. The
--- dispatch above checks it; the methods below also call it, for a direct
--- Methods.Show(w) from a stub. Every check goes through WoW.refused, looked up
--- at the call, so a stub that replaces it decides for all of them (#140).
+-- dispatch above checks it; the methods below check a direct Methods.Show(w)
+-- from a stub. Every check goes through WoW.refused, looked up at the call and
+-- run once per call, so a stub that replaces it decides for all of them (#140).
 -- WoW.apiRefused(record) is the same for a global function the client
 -- protects (the state drivers, SecureHandler*, the override bindings).
 -- WoW.secureCode = true says that Blizzard's own code is running (a test that
@@ -578,13 +598,13 @@ function WoW.setShown(w, shown)
     w._shown = shown and true or false
     settle(w)
 end
-local tooltipCleared   -- OnTooltipCleared (#146, below)
+local tooltipCleared, tooltipLine   -- OnTooltipCleared and a line's string (#146, below)
 function Methods.Show(w)
-    if WoW.refused(w, "Show") then return end
+    if methodRefused(w, "Show") then return end
     WoW.setShown(w, true)
 end
 function Methods.Hide(w)
-    if WoW.refused(w, "Hide") then return end
+    if methodRefused(w, "Hide") then return end
     local was = w._shown
     WoW.setShown(w, false)
     if was and w._type == "GameTooltip" then tooltipCleared(w) end
@@ -612,13 +632,13 @@ local function anchor(w, point, ...)
     table.insert(w._points, { point, ... })
 end
 function Methods.SetPoint(w, ...)
-    if WoW.refused(w, "SetPoint") then return end
+    if methodRefused(w, "SetPoint") then return end
     anchor(w, ...)
 end
 -- Removes that point's anchor; one the frame doesn't have is ignored.
 function Methods.ClearPoint(w, point) dropPoint(w, point) end
 function Methods.ClearAllPoints(w)
-    if WoW.refused(w, "ClearAllPoints") then return end
+    if methodRefused(w, "ClearAllPoints") then return end
     w._points = {}
 end
 function Methods.GetPoint(w, i)
@@ -628,7 +648,7 @@ end
 -- The anchors GetPoint reads (WowTestKit #89).
 function Methods.GetNumPoints(w) return #w._points end
 function Methods.SetAllPoints(w, rel)
-    if WoW.refused(w, "SetAllPoints") then return end   -- a re-anchor, like SetPoint
+    if methodRefused(w, "SetAllPoints") then return end   -- a re-anchor, like SetPoint
     anchor(w, "ALL", rel)
 end
 function Methods.SetSize(w, x, y) w._width, w._height = x, y end
@@ -846,7 +866,7 @@ end
 -- Attributes: recorded; refused (and recorded in WoW.blocked) on a protected
 -- frame in combat, as the client does.
 function Methods.SetAttribute(w, k, v)
-    if WoW.refused(w, "SetAttribute") then return end
+    if methodRefused(w, "SetAttribute") then return end
     w._attrs = w._attrs or {}
     w._attrs[k] = v
 end
@@ -1266,8 +1286,10 @@ end
 -- "<name>TextLeft<n>" and, for a double line, "<name>TextRight<n>", as
 -- SharedTooltipArtTemplate names them (SharedTooltipTemplates.xml:10-46,
 -- wow-ui-source forever 71619): line 1 in GameTooltipHeaderText, the others in
--- GameTooltipText. Each is made when its line is first used (the client's
--- template makes the first two at once), then kept and reused with whatever
+-- GameTooltipText. A tooltip made with GameTooltipTemplate (or the shared ones
+-- it inherits) has lines 1 and 2 from the start, both sides, hidden, and as
+-- tt.TextLeft1, tt.TextRight1... Any other string is made when its line is
+-- first used, then kept and reused with whatever
 -- font it was given: whether the client's AddLine resets a font is unmeasured,
 -- and keeping it is the worse case for an addon. A cleared line's string is
 -- hidden with no text (unmeasured). A string of that name the addon or a stub
@@ -1278,14 +1300,14 @@ end
 -- it (measured on 71139, ParsePartout's PartoutProbe, porting guide "A picture
 -- on GameTooltip"; there SetOwner was to a new owner: the same owner again is
 -- unmeasured, and runs it here). Hide leaves the lines readable here.
-local function lineString(tt, side, n)
-    if not tt._name then return nil end
+local function lineString(tt, side, n, fromTemplate)
     local key = "_text" .. side
     local list = rawget(tt, key)
     if not list then list = {}; rawset(tt, key, list) end
     if not list[n] then
-        local name = tt._name .. "Text" .. side .. n
-        local there = rawget(_G, name)
+        if not tt._name and not fromTemplate then return nil end
+        local name = tt._name and tt._name .. "Text" .. side .. n
+        local there = name and rawget(_G, name)
         if WoW.isWidget(there) and there._type == "FontString" and there._parent == tt then
             list[n] = there
             return there
@@ -1293,12 +1315,13 @@ local function lineString(tt, side, n)
         if there ~= nil and there ~= WoW.published[name] then return nil end
         local fs = addRegion(tt, newWidget("FontString", tt, name))
         fs._layer, fs._shown = "ARTWORK", false
-        fs._fontObject = rawget(_G, n == 1 and "GameTooltipHeaderText" or "GameTooltipText")
-        publish(name, fs)
+        fs._fontObject = rawget(_G, n == 1 and not rawget(tt, "_noHeader") and "GameTooltipHeaderText" or "GameTooltipText")
+        if name then publish(name, fs) end
         list[n] = fs
     end
     return list[n]
 end
+tooltipLine = lineString
 local function setLine(fs, text)
     if not fs then return end
     fs._text = text
@@ -2090,6 +2113,23 @@ WoW.templates.ActionButtonSpellAlertTemplate = function(w)
     w.ProcStartAnim = Methods.CreateAnimationGroup(w)
 end
 
+-- The tooltip templates' first two lines (SharedTooltipTemplates.xml:10-46, :95,
+-- :104; #146), their only part modelled.
+local function tooltipLines(noHeader)
+    return function(tt)
+        if noHeader then rawset(tt, "_noHeader", true) end
+        for n = 1, 2 do
+            for _, side in ipairs({ "Left", "Right" }) do
+                tt["Text" .. side .. n] = tooltipLine(tt, side, n, true)
+            end
+        end
+    end
+end
+for _, t in ipairs({ "GameTooltipTemplate", "SharedTooltipTemplate", "SharedTooltipArtTemplate" }) do
+    WoW.templates[t] = tooltipLines(false)
+end
+WoW.templates.SharedNoHeaderTooltipTemplate = tooltipLines(true)
+
 -- The two templates of the Settings widgets (WowTestKit #155), from the
 -- client's source (wow-ui-source forever, 71619). Their mixins' methods are set
 -- on the frame, as Mixin does, so they aren't widget calls. A callback or a
@@ -2243,6 +2283,8 @@ end
 -- the open menu. Any other method (SetTooltip, SetScrollMode...) reads nil.
 local MENU = {}
 MENU.__index = MENU
+-- MenuConstants.lua:17, :31.
+local RESPONSE_REFRESH, RESPONSE_CLOSE, RESPONSE_CLOSE_ALL, INPUT_MOUSE_BUTTON = 2, 3, 4, 2
 local function menuElement(fields)
     fields._elements = {}
     return setmetatable(fields, MENU)
@@ -2262,7 +2304,7 @@ end
 -- A checkbox's default response keeps the menu open (MenuResponse.Refresh).
 function MENU:CreateCheckbox(text, isSelected, setSelected, data)
     return insertElement(self, { text = text, isCheckbox = true, isSelected = isSelected, responder = setSelected,
-                                 data = data, defaultResponse = "Refresh" })
+                                 data = data, defaultResponse = RESPONSE_REFRESH })
 end
 function MENU:CreateDivider() return insertElement(self, {}) end
 function MENU:CreateSpacer() return insertElement(self, {}) end
@@ -2381,16 +2423,19 @@ function DROPDOWN:IsMenuOpen() return self.menu ~= nil end
 function DROPDOWN:OpenMenu()
     if self._disabled or self.menu then return end
     self:GenerateMenu()
-    if not self.menuDescription then return end
+    -- A menu with no entries doesn't open (Menu.lua:2465).
+    if not self:HasElements() then return end
     self.menu = { description = self.menuDescription }
     self:TriggerEvent("OnMenuOpen", self)
 end
+local function menuClosed(dd)
+    local menu = dd.menu
+    if not menu then return end
+    dd.menu = nil
+    dd:TriggerEvent("OnMenuClose", dd, menu)
+end
 function DROPDOWN:CloseMenu()
-    local menu = self.menu
-    if menu then
-        self.menu = nil
-        self:TriggerEvent("OnMenuClose", self, menu)
-    end
+    menuClosed(self)
     self:SignalUpdate()
 end
 function DROPDOWN:SetMenuOpen(open) if open then self:OpenMenu() else self:CloseMenu() end end
@@ -2418,16 +2463,16 @@ function WoW.choices(dd)
     return texts, selected
 end
 -- A response of nil or CloseAll closes the menu, unless the element is a
--- submenu (Menu.lua:2339); MenuResponse.Close closes it too.
+-- submenu (Menu.lua:2339); MenuResponse.Close closes it too. The menu manager
+-- closes it, not dd:CloseMenu(), so the response's update is the only one.
 function WoW.pick(dd, text)
     dd:OpenMenu()
     if not dd.menu then return false end
     for _, e in ipairs(menuElements(dd.menu.description, true)) do
         if e.text == text and e.responder and e:CanSelect() then
-            local _, response = e:Pick("MouseButton", "LeftButton", dd.menu)
-            local names = rawget(_G, "MenuResponse") or {}
-            local closes = response ~= nil and (response == names.Close or response == names.CloseAll)
-            if closes or (response == nil and not e:HasElements()) then dd:CloseMenu() end
+            local _, response = e:Pick(INPUT_MOUSE_BUTTON, "LeftButton", dd.menu)
+            local closesAll = response == nil or response == RESPONSE_CLOSE_ALL
+            if response == RESPONSE_CLOSE or (closesAll and not e:HasElements()) then menuClosed(dd) end
             dd:OnMenuResponse()
             return true
         end

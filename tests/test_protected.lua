@@ -143,6 +143,38 @@ h:ClearAllPoints()
 eq(#h._points, 0, "and ClearAllPoints")
 h:Show()
 check(h:IsShown(), "and Show")
+-- Asked once per call, through the widget or straight from Methods.
+local asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+for _, call in ipairs({ { "SetPoint", "LEFT" }, { "ClearAllPoints" }, { "SetAllPoints" }, { "SetAttribute", "k", 2 }, { "Hide" }, { "Show" } }) do
+    asked = 0
+    h[call[1]](h, call[2], call[3])
+    eq(asked, 1, call[1] .. " through the widget asks once")
+    WoW.Methods[call[1]](h, call[2], call[3])
+    eq(asked, 2, "WoW.Methods." .. call[1] .. " asks too")
+end
+local allowance = 1
+WoW.refused = function() allowance = allowance - 1; return allowance < 0 end
+h:ClearAllPoints()
+eq(#h._points, 0, "a one-shot allowance lets one call through")
+h:SetPoint("CENTER")
+eq(#h._points, 0, "and not the next")
+-- A stub's method that never reaches the core's leaves nothing allowed.
+local coreShow = WoW.Methods.Show
+WoW.Methods.Show = function() end
+asked = 0
+WoW.refused = function() asked = asked + 1; return false end
+h:Show()
+WoW.Methods.Show = coreShow
+WoW.Methods.Show(h)
+eq(asked, 2, "a later direct call still asks")
+-- Nor does a call its own script makes.
+h:Hide()
+h:SetScript("OnShow", function(self) WoW.Methods.Show(self) end)
+asked = 0
+h:Show()
+eq(asked, 2, "a direct call from the method's own script asks for itself")
+h:SetScript("OnShow", nil)
 WoW.refused = coreRefused
 WoW.apiRefused = function() return false end
 RegisterStateDriver(h, "kit", "on")

@@ -74,7 +74,8 @@ eq(names(texts), "A,B,C", "WoW.choices lists the choices, not the title")
 eq(selected, "B", "and the selected one")
 check(WoW.pick(dd, "C"), "WoW.pick clicks one")
 eq(choice, "c", "its setter gets the data")
-check(args[2].context and args[3].description, "then the input and the menu")
+check(args[2].context == 2 and args[2].buttonName == "LeftButton" and args[3].description,
+    "then the input (MenuInputContext.MouseButton) and the menu")
 eq(dd:GetText(), "C", "the text follows")
 check(not dd:IsMenuOpen(), "a radio closes the menu")
 eq(WoW.pick(dd, "Z"), false, "no such choice")
@@ -141,6 +142,25 @@ eq(deep, 7, "and runs nothing")
 local function tip() end
 dd:SetTooltip(tip)
 eq(dd.tooltipFunc, tip, "SetTooltip keeps its function")
+-- One update for a click that closes the menu; an empty menu never opens.
+choice = "a"
+dd:SetupMenu(generator)
+dd:OpenMenu()
+local updates = 0
+dd:RegisterCallback("OnUpdate", function() updates = updates + 1 end, order)
+WoW.pick(dd, "C")
+check(updates == 1 and not dd:IsMenuOpen(), "a click that closes the menu updates once")
+dd:UnregisterCallback("OnUpdate", order)
+for response, open in pairs({ [1] = true, [2] = true, [3] = false, [4] = false }) do
+    dd:SetupMenu(function(_, root) root:CreateButton("go", function() return response end) end)
+    WoW.pick(dd, "go")
+    eq(dd:IsMenuOpen(), open, "MenuResponse " .. response .. (open and " keeps it open" or " closes it"))
+    dd:CloseMenu()
+end
+local events = #order
+dd:SetupMenu(function() end)
+dd:OpenMenu()
+check(not dd:IsMenuOpen() and WoW.pick(dd, "go") == false and #order == events, "a menu with no entries doesn't open")
 choice = "b"
 dd:SetupMenu(generator)
 check(previousRadio.text == "A" and nextRadio.text == "C", "OnUpdate gives the radios on each side")
